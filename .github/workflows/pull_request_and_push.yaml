@@ -1,0 +1,38 @@
+---
+name: checks on Pull Request and push
+"on":
+  push:
+    branches:
+      - main
+  merge_group:
+    types:
+      - checks_requested
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+jobs:
+  lint-and-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - name: Install Python dependencies
+        run: pip install -r requirements.lock
+      - name: "Lint: run pre-commit checks (shellcheck, golangci-lint,\
+          \ yamllint, actionlint, markdownlint)"
+        run: pre-commit run --verbose --all-files
+      - name: "Type-check: go vet"
+        run: go vet ./...

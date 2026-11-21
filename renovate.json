@@ -1,0 +1,70 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "customDatasources": {
+    "openshift-mirror-stable": {
+      "defaultRegistryUrlTemplate": "https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/sha256sum.txt",
+      "format": "plain",
+      "transformTemplates": [
+        "{\"releases\": $map($filter(releases, function($r) { $contains($r.version, \"openshift-client-linux-amd64-rhel9-\") and $contains($r.version, \".tar.gz\") }), function($r) { var line := $r.version; var digest := $substring(line, 0, 64); var filename := $substring(line, 66, $length(line)); var ver := $replace($replace(filename, \"openshift-client-linux-amd64-rhel9-\", \"\"), \".tar.gz\", \"\"); { \"version\": ver, \"digest\": digest } })}"
+      ]
+    },
+    "openshift-mirror-stable-arm64": {
+      "defaultRegistryUrlTemplate": "https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/sha256sum.txt",
+      "format": "plain",
+      "transformTemplates": [
+        "{\"releases\": $map($filter(releases, function($r) { $contains($r.version, \"openshift-client-linux-arm64-rhel9-\") and $contains($r.version, \".tar.gz\") }), function($r) { var line := $r.version; var digest := $substring(line, 0, 64); var filename := $substring(line, 66, $length(line)); var ver := $replace($replace(filename, \"openshift-client-linux-arm64-rhel9-\", \"\"), \".tar.gz\", \"\"); { \"version\": ver, \"digest\": digest } })}"
+      ]
+    }
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "OpenShift client (oc) in artifacts.lock.yaml",
+      "managerFilePatterns": ["artifacts.lock.yaml"],
+      "matchStrings": [
+        "download_url: \"https://mirror\\.openshift\\.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux-amd64-rhel9-(?<currentValue>[\\d.]+)\\.tar\\.gz\"\\s+checksum: \"sha256:(?<currentDigest>[a-f0-9]{64})\""
+      ],
+      "depNameTemplate": "openshift-client-linux-amd64-rhel9",
+      "datasourceTemplate": "custom.openshift-mirror-stable",
+      "versioningTemplate": "semver-coerced",
+      "autoReplaceStringTemplate": "download_url: \"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux-amd64-rhel9-{{{newValue}}}.tar.gz\"\n    checksum: \"sha256:{{{newDigest}}}\""
+    },
+    {
+      "customType": "regex",
+      "description": "OpenShift client (oc) arm64 in artifacts.lock.yaml",
+      "managerFilePatterns": ["artifacts.lock.yaml"],
+      "matchStrings": [
+        "download_url: \"https://mirror\\.openshift\\.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux-arm64-rhel9-(?<currentValue>[\\d.]+)\\.tar\\.gz\"\\s+checksum: \"sha256:(?<currentDigest>[a-f0-9]{64})\""
+      ],
+      "depNameTemplate": "openshift-client-linux-arm64-rhel9",
+      "datasourceTemplate": "custom.openshift-mirror-stable-arm64",
+      "versioningTemplate": "semver-coerced",
+      "autoReplaceStringTemplate": "download_url: \"https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux-arm64-rhel9-{{{newValue}}}.tar.gz\"\n    checksum: \"sha256:{{{newDigest}}}\""
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Auto-merge patch and minor updates (stable deps only)",
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchCurrentVersion": "!/^0/",
+      "automerge": true
+    },
+    {
+      "matchManagers": ["gomod"],
+      "groupName": "Go dependencies"
+    },
+    {
+      "description": "Keep kube-openapi on the revision used by Kubernetes v0.37; newer revisions require structured-merge-diff/v7, while apimachinery v0.37 still uses v6. Re-enable when the Kubernetes modules move to a compatible release.",
+      "matchPackageNames": ["k8s.io/kube-openapi"],
+      "enabled": false
+    },
+    {
+      "description": "Never update these — /v2 vs /v3 (yaml) and .v4 vs .v5 (json-patch) are distinct Go modules with different import paths, not version bumps of the same module. Scoping this to matchUpdateTypes: [\"major\"] has repeatedly failed to catch Renovate/Mintmaker mis-classifying these as major updates (see #284), so the exclusion is now unconditional. Both are indirect-only deps, so they will still move naturally when their real importer upgrades and go mod tidy runs.",
+      "matchPackageNames": [
+        "go.yaml.in/yaml/v2",
+        "gopkg.in/evanphx/json-patch.v4"
+      ],
+      "enabled": false
+    }
+  ]
+}

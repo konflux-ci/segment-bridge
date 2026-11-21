@@ -1,0 +1,260 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Konflux UI Segment Events",
+  "description": "Union of all Konflux UI analytics event types",
+  "$defs": {
+    "CommonFields": {
+      "type": "object",
+      "description": "Base fields required on every Segment event sent from Konflux UI",
+      "properties": {
+        "sessionId": { "type": "string", "format": "uuid", "description": "Random UUID generated in memory for the current browser tab; regenerated for each tab" },
+        "clusterVersion": { "type": "string", "pattern": "\\S", "description": "Version of the OpenShift/Kubernetes cluster" },
+        "konfluxVersion": { "type": "string", "description": "Version of the Konflux instance" },
+        "kubernetesVersion": { "type": "string", "description": "Version of the Kubernetes cluster" },
+        "openshiftVersion": { "type": "string", "description": "Version of the OpenShift cluster" }
+      },
+      "required": ["sessionId", "konfluxVersion", "kubernetesVersion"]
+    },
+    "user_login_event": {
+      "x-event-name": "user_login",
+      "description": "Fired when a user successfully authenticates into Konflux",
+      "allOf": [
+        { "$ref": "#/$defs/CommonFields" },
+        {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "description": "Unique identifier of the user",
+              "x-pia": true,
+              "x-obfuscation": "sha256",
+              "x-obfuscation-salt": "clusterId",
+              "tsType": "SHA256Hash"
+            }
+          },
+          "required": ["userId"]
+        }
+      ]
+    },
+    "user_logout_event": {
+      "x-event-name": "user_logout",
+      "description": "Fired when a user session ends, either by explicit logout or session expiry",
+      "allOf": [
+        { "$ref": "#/$defs/CommonFields" },
+        {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "description": "Unique identifier of the user",
+              "x-pia": true,
+              "x-obfuscation": "sha256",
+              "x-obfuscation-salt": "clusterId",
+              "tsType": "SHA256Hash"
+            }
+          },
+          "required": ["userId"]
+        }
+      ]
+    },
+    "JourneyStep": {
+      "type": "object",
+      "description": "A single step (page visit) within a user's navigation journey",
+      "properties": {
+        "pagePattern": { "type": "string", "description": "Route pattern of the page, e.g. /ns/:workspaceName/applications. Must be the route pattern, not the resolved URL — never include workspace/tenant names or other identifiers from the actual path." },
+        "durationMs": { "type": "number", "minimum": 0, "description": "Time in milliseconds the user spent on this step" },
+        "toPagePattern": { "type": "string", "description": "Route pattern the user navigated to after leaving this step. Absent on the last (still-open) step. Must be the route pattern, not the resolved URL." },
+        "hiddenMs": { "type": "number", "exclusiveMinimum": 0, "description": "Total milliseconds the browser tab was hidden (backgrounded) while the user was on this step. Allows computing active dwell time as durationMs - hiddenMs. Only present when greater than 0." }
+      },
+      "required": ["pagePattern", "durationMs"],
+      "additionalProperties": false
+    },
+    "user_journey_event": {
+      "x-event-name": "user_journey",
+      "description": "Fired as a cumulative checkpoint; may fire multiple times per session, capturing the navigation path and per-page dwell times",
+      "allOf": [
+        { "$ref": "#/$defs/CommonFields" },
+        {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "description": "Unique identifier of the user",
+              "x-pia": true,
+              "x-obfuscation": "sha256",
+              "x-obfuscation-salt": "clusterId",
+              "tsType": "SHA256Hash"
+            },
+            "sessionStartedAt": { "type": "string", "format": "date-time", "description": "ISO-8601 timestamp of when the session started" },
+            "totalDurationMs": { "type": "number", "minimum": 0, "description": "Duration of this journey part in milliseconds. For auto-split journeys, each part reports the duration of its own session segment rather than the full journey." },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "description": "Ordered list of steps (page visits) taken during the session",
+              "items": { "$ref": "#/$defs/JourneyStep" }
+            },
+            "journeyId": { "type": "string", "description": "Stable identifier linking all parts of a split journey. Only present when auto-split fires (payload exceeded size threshold)." },
+            "journeyPartIndex": { "type": "integer", "minimum": 0, "description": "Zero-based index of this part within a split journey. Only present when auto-split fires." }
+          },
+          "dependencies": {
+            "journeyId": ["journeyPartIndex"],
+            "journeyPartIndex": ["journeyId"]
+          },
+          "required": ["userId", "sessionStartedAt", "totalDurationMs", "steps"]
+        }
+      ]
+    },
+    "feedback_submitted_event": {
+      "x-event-name": "feedback_submitted",
+      "description": "Fired when a user submits feedback through the Konflux UI",
+      "allOf": [
+        { "$ref": "#/$defs/CommonFields" },
+        {
+          "type": "object",
+          "properties": {
+            "userId":  { "type": "string", "description": "Unique identifier of the user", "x-pia": true, "x-obfuscation": "sha256", "x-obfuscation-salt": "clusterId", "tsType": "SHA256Hash" },
+            "rating":   { "type": "number", "description": "User satisfaction rating, typically on a 1-5 scale" },
+            "feedback": { "type": "string", "description": "Free-text feedback provided by the user" },
+            "email":    { "type": "string", "description": "Optional contact email provided by the user for follow-up" }
+          },
+          "required": ["userId", "rating", "feedback"]
+        }
+      ]
+    },
+    "ui_session_started_event": {
+      "x-event-name": "ui_session_started",
+      "description": "Fired once per browser tab on the first app load, regardless of auth state, to capture how the user arrived at Konflux UI",
+      "allOf": [
+        { "$ref": "#/$defs/CommonFields" },
+        {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "description": "Unique identifier of the user",
+              "x-pia": true,
+              "x-obfuscation": "sha256",
+              "x-obfuscation-salt": "clusterId",
+              "tsType": "SHA256Hash"
+            },
+            "arrivalSource": { "type": "string", "description": "Classification of document.referrer on first load, e.g. 'github' if the referrer host is github.com (or a subdomain)." }
+          },
+          "required": ["userId", "arrivalSource"]
+        }
+      ]
+    },
+    "feature_flags_changed_event": {
+      "x-event-name": "feature_flags_changed",
+      "description": "Fired every time the Feature Flag Panel modal is closed. Contains only the flags whose effective state changed between panel open and panel close. changesCount may be 0 when user opened the panel but did not change anything (tracks panel awareness).",
+      "allOf": [
+        { "$ref": "#/$defs/CommonFields" },
+        {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "description": "Unique identifier of the user",
+              "x-pia": true,
+              "x-obfuscation": "sha256",
+              "x-obfuscation-salt": "clusterId",
+              "tsType": "SHA256Hash"
+            },
+            "changes": {
+              "type": "object",
+              "additionalProperties": { "type": "boolean" },
+              "description": "Map of changed flag keys to their new boolean value. Empty object if no flags were changed."
+            },
+            "changesCount": {
+              "type": "integer",
+              "minimum": 0,
+              "description": "Number of flags that changed. 0 means the user opened the panel but did not change anything."
+            },
+            "pagePattern": {
+              "type": "string",
+              "description": "Route pattern when the panel was opened (e.g. /ns/:workspaceName/applications), never the resolved URL"
+            }
+          },
+          "required": ["userId", "changes", "changesCount", "pagePattern"]
+        }
+      ]
+    },
+    "conforma_violations_link_clicked_event": {
+      "x-event-name": "conforma_violations_link_clicked",
+      "description": "Fired when a user clicks an application link in the Conforma policy results card on the Issues Dashboard, navigating to that application's Conforma results tab",
+      "allOf": [
+        { "$ref": "#/$defs/CommonFields" },
+        {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "description": "Unique identifier of the user",
+              "x-pia": true,
+              "x-obfuscation": "sha256",
+              "x-obfuscation-salt": "clusterId",
+              "tsType": "SHA256Hash"
+            }
+          },
+          "required": ["userId"]
+        }
+      ]
+    },
+    "integration_test_rerun_triggered_event": {
+      "x-event-name": "integration_test_rerun_triggered",
+      "description": "Fired when a user clicks the Rerun button for an integration test pipeline in the Activity / PipelineRuns list.",
+      "allOf": [
+        { "$ref": "#/$defs/CommonFields" },
+        {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "description": "Unique identifier of the user",
+              "x-pia": true,
+              "x-obfuscation": "sha256",
+              "x-obfuscation-salt": "clusterId",
+              "tsType": "SHA256Hash"
+            }
+          },
+          "required": ["userId"]
+        }
+      ]
+    },
+    "copy_login_command_clicked_event": {
+      "x-event-name": "copy_login_command_clicked",
+      "description": "Fired when a user clicks 'Copy login command' in the Help (?) menu.",
+      "allOf": [
+        { "$ref": "#/$defs/CommonFields" },
+        {
+          "type": "object",
+          "properties": {
+            "userId": {
+              "type": "string",
+              "description": "Unique identifier of the user",
+              "x-pia": true,
+              "x-obfuscation": "sha256",
+              "x-obfuscation-salt": "clusterId",
+              "tsType": "SHA256Hash"
+            },
+            "userMenuOpenedBefore": {
+              "type": "boolean",
+              "description": "True if the user opened the user-name menu on the same page (URL pathname) before clicking. Resets on pathname change and after each click."
+            }
+          },
+          "required": ["userId", "userMenuOpenedBefore"]
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/user_login_event" },
+    { "$ref": "#/$defs/user_logout_event" },
+    { "$ref": "#/$defs/feedback_submitted_event" },
+    { "$ref": "#/$defs/ui_session_started_event" },
+    { "$ref": "#/$defs/feature_flags_changed_event" },
+    { "$ref": "#/$defs/user_journey_event" },
+    { "$ref": "#/$defs/conforma_violations_link_clicked_event" },
+    { "$ref": "#/$defs/integration_test_rerun_triggered_event" },
+    { "$ref": "#/$defs/copy_login_command_clicked_event" }
+  ]
+}

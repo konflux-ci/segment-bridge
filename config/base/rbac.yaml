@@ -1,0 +1,85 @@
+---
+# get-konflux-public-info.sh: needs get on configmap/konflux-public-info in
+# namespace konflux-info (granted by Konflux operator).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: segment-bridge
+  name: segment-bridge
+rules:
+  # get-konflux-public-info.sh: read kube-system namespace (e.g. for CLUSTER_ID)
+  - apiGroups:
+      - ""
+    resourceNames:
+      - kube-system
+    resources:
+      - namespaces
+    verbs:
+      - get
+  # fetch-namespace-records.sh: list ns by label konflux-ci.dev/type=tenant
+  - apiGroups:
+      - ""
+    resources:
+      - namespaces
+    verbs:
+      - list
+  # fetch-component-records.sh: list AppStudio Components cluster-wide
+  - apiGroups:
+      - appstudio.redhat.com
+    resources:
+      - components
+    verbs:
+      - list
+  # fetch-application-records.sh: list AppStudio Applications cluster-wide
+  - apiGroups:
+      - appstudio.redhat.com
+    resources:
+      - applications
+    verbs:
+      - list
+  # fetch-release-records.sh: list AppStudio Releases cluster-wide
+  - apiGroups:
+      - appstudio.redhat.com
+    resources:
+      - releases
+    verbs:
+      - list
+  - apiGroups:
+      - config.openshift.io
+    resources:
+      - clusterversions
+    verbs:
+      - get
+      - list
+  - apiGroups:
+      - results.tekton.dev
+    resources:
+      - results
+      - records
+    verbs:
+      - get
+      - list
+  # fetch-konflux-op-records.sh: cluster-scoped Konflux CR "konflux"
+  - apiGroups:
+      - konflux.konflux-ci.dev
+    resources:
+      - konfluxes
+    verbs:
+      - get
+      - list
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/name: segment-bridge
+  name: segment-bridge
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: segment-bridge
+subjects:
+  - kind: ServiceAccount
+    name: segment-bridge
+    namespace: segment-bridge

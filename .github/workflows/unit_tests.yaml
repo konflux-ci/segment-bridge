@@ -1,0 +1,94 @@
+---
+name: Unit tests
+"on":
+  push:
+    branches:
+      - main
+  merge_group:
+    types:
+      - checks_requested
+  pull_request:
+    types:
+      - opened
+      - reopened
+      - synchronize
+jobs:
+  go-test:
+    runs-on: ubuntu-latest
+    env:
+      SEGMENT_BRIDGE_TEST_IMAGE: segment-bridge:test
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5  # v7
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+      - name: Cache OpenShift client tarball (deps/generic)
+        id: cache-oc-tarball
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: deps/generic
+          key: >-
+            oc-tarball-${{ runner.os }}-${{ runner.arch }}-${{
+              hashFiles('scripts/prepare-oc-client-for-build.sh')
+            }}
+          restore-keys: |
+            oc-tarball-${{ runner.os }}-${{ runner.arch }}-
+      - name: Prepare OpenShift client tarball
+        run: ./scripts/prepare-oc-client-for-build.sh
+      - name: Cache segment-bridge test image tarball
+        id: cache-bridge-image
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
+        with:
+          path: segment-bridge-test-image.tar
+          key: >-
+            segment-bridge-image-${{ runner.os }}-${{ runner.arch }}-${{
+              hashFiles(
+                'Dockerfile',
+                'go.mod',
+                'LICENSE',
+                'scripts/**/*.sh',
+                'scripts/**/*.jq',
+                'scripts/prepare-oc-client-for-build.sh'
+              )
+            }}
+          restore-keys: |
+            segment-bridge-image-${{ runner.os }}-${{ runner.arch }}-
+      - name: Load or build segment-bridge test image
+        run: |
+          set -euo pipefail
+          if [[ -f segment-bridge-test-image.tar ]]; then
+            if podman load -i segment-bridge-test-image.tar; then
+              :
+            else
+              rm -f segment-bridge-test-image.tar
+            fi
+          fi
+          # Partial restore can load an outdated image (primary key mismatch).
+          # Rebuild so segment-bridge:test matches this checkout.
+          cache_hit='${{ steps.cache-bridge-image.outputs.cache-hit }}'
+          if [[ "$cache_hit" != 'true' ]] \
+            || ! podman image exists segment-bridge:test; then
+            podman build -v "$(pwd)/deps:/cachi2/output/deps" \
+              -t segment-bridge:test .
+            rm -f segment-bridge-test-image.tar
+            podman save segment-bridge:test -o segment-bridge-test-image.tar
+          fi
+      - name: Run Go tests
+        run: |
+          go test -race -short -v \
+            -coverprofile=coverage.out \
+            -covermode=atomic ./...
+      - name: Upload coverage reports to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5  # v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          flags: unit-tests
+          files: coverage.out
+          fail_ci_if_error: false

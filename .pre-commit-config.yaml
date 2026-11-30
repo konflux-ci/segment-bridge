@@ -42,12 +42,16 @@ repos:
     rev: v0.5.1
   - hooks:
       # golangci-lint fmt --diff: enforce .golangci.yml formatters.
+      # language_version pins the Go used to build golangci-lint so the
+      # built binary satisfies go.mod's Go directive (go 1.27).
       - id: golangci-lint-fmt
         args:
           - --diff
+        language_version: "1.27.0"
       - id: golangci-lint-full
         args:
           - --verbose
+        language_version: "1.27.0"
     repo: https://github.com/golangci/golangci-lint
     rev: v2.15.0
   - hooks:

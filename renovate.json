@@ -45,7 +45,7 @@
       "customType": "regex",
       "description": "Go version in mise.toml (must match go.mod)",
       "managerFilePatterns": ["mise.toml"],
-      "matchStrings": ["^go\\s*=\\s*\"(?<currentValue>[\\d.]+)\""],
+      "matchStrings": ["(?:^|\\n)\\s*go\\s*=\\s*\"(?<currentValue>[\\d.]+)\""],
       "depNameTemplate": "golang",
       "datasourceTemplate": "golang-version"
     }
@@ -66,6 +66,12 @@
       "matchManagers": ["custom.regex"],
       "matchDepNames": ["golang"],
       "groupName": "Go dependencies"
+    },
+    {
+      "description": "Track the go directive in go.mod so it groups with mise.toml",
+      "matchDepNames": ["go"],
+      "matchDepTypes": ["golang"],
+      "rangeStrategy": "bump"
     },
     {
       "description": "Keep kube-openapi on the revision used by Kubernetes v0.37; newer revisions require structured-merge-diff/v7, while apimachinery v0.37 still uses v6. Re-enable when the Kubernetes modules move to a compatible release.",

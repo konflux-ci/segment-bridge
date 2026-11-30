@@ -95,7 +95,7 @@ func waitForApplicationPresent(ctx context.Context, t *testing.T, dynClient dyna
 		}
 		select {
 		case <-ctx.Done():
-			require.Fail(t, "context cancelled while waiting for Application %s/%s", namespace, applicationName)
+			require.Fail(t, fmt.Sprintf("context cancelled while waiting for Application %s/%s", namespace, applicationName))
 		case <-time.After(waitApplicationPoll):
 		}
 	}

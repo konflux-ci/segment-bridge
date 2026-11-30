@@ -95,7 +95,7 @@ func waitForReleasePresent(ctx context.Context, t *testing.T, dynClient dynamic.
 		}
 		select {
 		case <-ctx.Done():
-			require.Fail(t, "context cancelled while waiting for Release %s/%s", namespace, releaseName)
+			require.Fail(t, fmt.Sprintf("context cancelled while waiting for Release %s/%s", namespace, releaseName))
 		case <-time.After(waitReleasePoll):
 		}
 	}

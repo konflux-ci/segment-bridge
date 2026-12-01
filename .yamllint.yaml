@@ -9,6 +9,7 @@ rules:
 ignore:
   - .tekton/
   - .github/workflows/fullsend.yaml
+  - .github/workflows/prioritize.yml
   - tekton-to-segment/sample/
   - get-konflux-public-info/sample/
   - fetch-konflux-op-records/sample/

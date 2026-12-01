@@ -31,7 +31,7 @@ count=0
 skipped=0
 
 for f in $(find "$INPUT_DIR" -maxdepth 1 -name '*.yaml' -print | LC_ALL=C sort); do
-  line=$(yq eval -o=json '.' -- "$f" 2>/dev/null | jq -c "$SORT_KEYS" 2>/dev/null) || true
+  line=$(yq eval -o=json '.' -- "$f" | jq -c "$SORT_KEYS") || true
   if [[ -z "$line" ]]; then
     echo "prepare-input.sh: warning: skipping (empty or invalid YAML): $f" >&2
     ((skipped++)) || true

@@ -101,7 +101,7 @@ func waitForComponentPresent(ctx context.Context, t *testing.T, dynClient dynami
 		}
 		select {
 		case <-ctx.Done():
-			require.Fail(t, "context cancelled while waiting for Component %s/%s", namespace, componentName)
+			require.Fail(t, fmt.Sprintf("context cancelled while waiting for Component %s/%s", namespace, componentName))
 		case <-time.After(waitComponentPoll):
 		}
 	}

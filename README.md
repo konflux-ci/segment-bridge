@@ -119,6 +119,74 @@ CLI). If you previously set `TEKTON_RESULTS_API_ADDR` to a gRPC endpoint
 
 See the [`Dockerfile`](Dockerfile) header for additional usage examples.
 
+### Standalone Sumo CLI login count extraction
+
+[`fetch-sumo-cli-login-counts.sh`](scripts/fetch-sumo-cli-login-counts.sh) is a
+standalone utility. It is not installed in the production image, called by
+`tekton-main-job.sh`, or scheduled by a deployment. It queries the Sumo Logic
+v2 Search Job Management API and prints one NDJSON record for each cluster
+returned by the aggregate query:
+
+```json
+{"cluster_id":"<cluster UUID>","window_start":"2026-11-25T10:00:00Z","window_end":"2026-11-25T14:00:00Z","count":12}
+```
+
+The `count` is successful browser-based CLI OAuth token issuance events, not
+unique users or proof that a terminal login completed. The query in
+[`sumo-cli-login-counts.query`](scripts/sumo-cli-login-counts.query) filters
+the audit records and deduplicates inside Sumo by `(cluster_id, audit_id)`.
+Only aggregate `/records` pages are retrieved; the utility never requests
+`/messages`. It emits only returned cluster rows and does not fill missing
+clusters with zeroes.
+
+The public API URL is fixed in the script as the `SUMO_API_BASE` constant,
+`https://api.sumologic.com/api`. It is not an environment setting or a secret
+and does not belong in Vault. This endpoint has not been authenticated against
+this account; confirm it matches the account's region before deployment.
+The credentials must have access to the
+`rh_rhtap_production_audit` index and the access key must include the **Run Log
+Search** scope. Keep the dedicated Sumo credentials in **Vault**. For a deployed
+job, use the existing Vault-to-operator secret management flow to inject
+`SUMO_ACCESS_ID` and `SUMO_ACCESS_KEY` into the container environment. Do not
+commit credential values or copy them into workflow files, container images,
+or plain-text manifests, and do not reuse Segment credentials. The fetcher
+consumes the injected variables; it does not retrieve secrets from Vault or
+the Kubernetes API and requires no additional Kubernetes RBAC. The deployment
+and Vault/operator wiring are not included in this standalone utility.
+
+The fetcher disables shell tracing before handling credentials or responses.
+It writes a temporary owner-only curl config to keep credentials out of command
+arguments and removes that file on exit. It requests `requiresRawMessages:
+"false"` as specified by the [v2 API schema](https://api.sumologic.com/docs/sumologic-api.yaml).
+API response bodies, including errors and metadata, are processed in memory
+without being written to files or logs. Record maps must contain exactly
+`cluster_id` and `cli_token_issuances`; unexpected fields cause the run to fail.
+Only validated cluster counts and window boundaries are buffered in temporary
+files. The Sumo search is deleted on success and on handled failures, and no
+NDJSON is emitted unless both extraction and deletion succeed.
+
+Every invocation queries the trailing four UTC hours, ending at the time the
+fetcher starts. This window is fixed and has no environment or command-line
+overrides. The output includes the calculated `window_start` and `window_end`.
+For local validation before configuring Vault, run from the repository root on
+Linux with Bash 4+, GNU coreutils, `curl`, and `jq`. Provide `SUMO_ACCESS_ID`
+and `SUMO_ACCESS_KEY` through your shell environment. Invoke the real script
+path below; symlink entrypoints are not supported:
+
+```bash
+scripts/fetch-sumo-cli-login-counts.sh
+```
+
+Runs less than four hours apart have overlapping windows, so their counts
+must not be summed as independent intervals. HTTPS requests reject redirects
+and have bounded timeouts and retries. Credentials, response bodies, and raw
+audit records are never logged.
+
+Fleet coverage remains unverified: Fedora, common production clusters, and
+staging still need assessment. No live API validation was performed for this
+utility, and no user identifiers, addresses, tokens, token hashes, or user
+hashes are retained.
+
 ## Environment variables
 
 | Variable | Default | Used by | Description |
@@ -145,6 +213,11 @@ See the [`Dockerfile`](Dockerfile) header for additional usage examples.
 | `SEGMENT_WRITE_KEY` | *(none)* | `tekton-main-job.sh` | Segment write key; when set, a temporary `.netrc` is generated for upload |
 | `SEGMENT_BATCH_API` | `https://api.segment.io/v1/batch` | `segment-uploader.sh`, `tekton-main-job.sh` | Segment batch API URL (direct or proxy) |
 | `CURL_NETRC` | `$HOME/.netrc` | `segment-uploader.sh` | Netrc file for HTTP Basic auth (overridden when `SEGMENT_WRITE_KEY` is set) |
+| `SUMO_ACCESS_ID` | *(required)* | standalone Sumo fetcher | Dedicated Sumo access ID stored in Vault and injected via the operator; never use Segment credentials |
+| `SUMO_ACCESS_KEY` | *(required)* | standalone Sumo fetcher | Dedicated Sumo access key stored in Vault and injected via the operator; never use Segment credentials |
+| `SUMO_CA_CERT_PATH` | *(empty)* | standalone Sumo fetcher | Optional CA bundle for the Sumo HTTPS endpoint |
+| `SUMO_SEARCH_TIMEOUT_SECONDS` | `3600` | standalone Sumo fetcher | Overall search timeout in seconds (maximum `86400`) |
+| `SUMO_RECORDS_PAGE_SIZE` | `10000` | standalone Sumo fetcher | Aggregate records per page (maximum `10000`) |
 | `SEGMENT_RETRIES` | `3` | `segment-uploader.sh` | Number of upload retries on failure |
 | `SEGMENT_BATCH_DATA_SIZE` | `501760` (490 KiB) | `segment-mass-uploader.sh` | Maximum bytes per upload batch |
 | `HEARTBEAT_TIMESTAMP` | current UTC time | `tekton-to-segment.sh` | RFC3339 timestamp for the heartbeat event |

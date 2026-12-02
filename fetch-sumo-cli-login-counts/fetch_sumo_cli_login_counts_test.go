@@ -1,0 +1,154 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestFetcherIgnoresWindowBoundariesFromEnvironment(t *testing.T) {
+	server, calls := newSumoJobServer(t, "", "", "", http.StatusOK)
+
+	stdout, stderr, err := runFetcher(t, server, map[string]string{
+		"SUMO_WINDOW_START": "2000-01-01T00:00:00Z",
+		"SUMO_WINDOW_END":   "2000-01-01T01:00:00Z",
+	})
+	require.NoError(t, err, "fetcher failed: %s", stderr)
+	require.Empty(t, stderr)
+	require.Empty(t, stdout)
+	var body struct{ From, To string }
+	require.NoError(t, json.Unmarshal(<-calls.created, &body))
+	require.Equal(t, windowStart, body.From)
+	require.Equal(t, windowEnd, body.To)
+}
+
+func TestFetcherUsesFixedAPIBaseDespiteEnvironmentOverride(t *testing.T) {
+	server, calls := newSumoJobServer(t, "", "", "", http.StatusOK)
+
+	stdout, stderr, err := runFetcher(t, server, map[string]string{
+		"SUMO_API_BASE": "https://unexpected.invalid/api",
+	})
+	require.NoError(t, err, "fetcher failed: %s", stderr)
+	require.Empty(t, stdout)
+	require.Empty(t, stderr)
+	require.Len(t, calls.created, 1)
+	require.EqualValues(t, 1, calls.deletes.Load())
+}
+
+func TestFetcherUsesCurrentFourHourWindow(t *testing.T) {
+	before := time.Now().UTC().Truncate(time.Second)
+	server, calls := newSumoJobServer(t, "", "", "", http.StatusOK)
+
+	stdout, stderr, err := runFetcher(t, server, map[string]string{
+		"TEST_SUMO_NOW_EPOCH": "",
+	})
+	require.NoError(t, err, "fetcher failed: %s", stderr)
+	require.Empty(t, stderr)
+	require.Empty(t, stdout)
+
+	var requestBody struct{ From, To string }
+	require.NoError(t, json.Unmarshal(<-calls.created, &requestBody))
+	end, err := time.Parse(time.RFC3339, requestBody.To)
+	require.NoError(t, err)
+	start, err := time.Parse(time.RFC3339, requestBody.From)
+	require.NoError(t, err)
+	after := time.Now().UTC().Truncate(time.Second)
+	require.False(t, end.Before(before), "window should end at invocation time")
+	require.False(t, end.After(after), "window should not end in the future")
+	require.Equal(t, 4*time.Hour, end.Sub(start), "window must cover exactly four hours")
+}
+
+func TestFetcherEmitsNonEmptyAggregateWithFixedWindow(t *testing.T) {
+	server, calls := newSumoJobServer(t, "", `{"state":"DONE GATHERING RESULTS","recordCount":1}`,
+		`{"fields":[],"records":[{"map":{"cluster_id":"cluster-123","cli_token_issuances":"7"}}]}`, http.StatusOK)
+
+	stdout, stderr, err := runFetcher(t, server, nil)
+	require.NoError(t, err, "fetcher failed: %s", stderr)
+	require.Empty(t, stderr)
+	want := `{"cluster_id":"cluster-123","window_start":"` + windowStart +
+		`","window_end":"` + windowEnd + `","count":7}` + "\n"
+	require.Equal(t, want, string(stdout))
+	require.EqualValues(t, 1, calls.deletes.Load())
+}
+
+func TestFetcherRejectsWindowFlagsBeforeMakingRequests(t *testing.T) {
+	var requests atomic.Int32
+	server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+
+	for _, flag := range []string{"--start", "--end"} {
+		t.Run(flag, func(t *testing.T) {
+			args := []string{"--start", windowStart, "--end", windowEnd}
+			if flag == "--end" {
+				args = []string{"--end", windowEnd, "--start", windowStart}
+			}
+			stdout, stderr, err := runFetcher(t, server, nil, args...)
+			require.Error(t, err)
+			require.Empty(t, stdout)
+			require.Contains(t, string(stderr), "unknown argument")
+		})
+	}
+	require.Zero(t, requests.Load(), "removed window flags must be rejected before network access")
+}
+
+func TestFetcherReportsAuthenticationFailureWithoutLoggingResponseBody(t *testing.T) {
+	for _, trace := range []string{"false", "true"} {
+		var requests atomic.Int32
+		server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			if r.Method != http.MethodPost || r.URL.Path != "/api/v2/search/jobs" {
+				t.Error("unexpected request")
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"message":"PRIVATE_API_BODY"}`))
+		}))
+		stdout, stderr, err := runFetcher(t, server, map[string]string{
+			"TEST_SUMO_TRACE": trace, "SUMO_ACCESS_ID": "PRIVATE_ACCESS_ID", "SUMO_ACCESS_KEY": "PRIVATE_ACCESS_KEY",
+		})
+		require.Error(t, err)
+		require.Empty(t, stdout)
+		require.Contains(t, string(stderr), "HTTP 401 authentication error")
+		for _, private := range []string{"PRIVATE_ACCESS_ID", "PRIVATE_ACCESS_KEY", "PRIVATE_API_BODY"} {
+			require.NotContains(t, string(stdout), private)
+			require.NotContains(t, string(stderr), private)
+		}
+		require.EqualValues(t, 1, requests.Load())
+	}
+}
+
+func runFetcher(t *testing.T, server *httptest.Server, extra map[string]string, args ...string) ([]byte, []byte, error) {
+	t.Helper()
+	return runSumoCommand(t, server, extra, "../scripts/fetch-sumo-cli-login-counts.sh", args...)
+}
+
+func TestFetcherRejectsInvalidConfigurationBeforeNetworkAccess(t *testing.T) {
+	var calls atomic.Int32
+	server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		http.Error(w, "unexpected network request", http.StatusInternalServerError)
+	}))
+	for _, env := range []map[string]string{
+		{"SUMO_ACCESS_ID": ""}, {"SUMO_ACCESS_KEY": ""},
+		{"SUMO_ACCESS_ID": "unsafe\nid"}, {"SUMO_ACCESS_KEY": "unsafe\rkey"},
+		{"SUMO_SEARCH_TIMEOUT_SECONDS": "0"}, {"SUMO_SEARCH_TIMEOUT_SECONDS": "86401"},
+		{"SUMO_RECORDS_PAGE_SIZE": "01"}, {"SUMO_RECORDS_PAGE_SIZE": "10001"},
+		{"SUMO_CA_CERT_PATH": "/nonexistent/sumo-ca.pem"},
+	} {
+		stdout, stderr, err := runFetcher(t, server, env)
+		require.Error(t, err)
+		require.Empty(t, stdout)
+		require.Contains(t, string(stderr), "ERROR fetch-sumo-cli-login-counts.sh:")
+	}
+	require.Zero(t, calls.Load())
+	stdout, stderr, err := runFetcher(t, server, map[string]string{"SUMO_ACCESS_ID": "", "SUMO_ACCESS_KEY": ""}, "--help")
+	require.NoError(t, err)
+	require.Contains(t, string(stdout), "Usage:")
+	require.Empty(t, stderr)
+}

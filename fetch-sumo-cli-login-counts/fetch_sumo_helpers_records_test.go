@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/pem"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -61,6 +63,9 @@ fi
 set -euo pipefail
 args=("$@")
 last=$((${#args[@]} - 1))
+if [[ -n "${TEST_SUMO_CURL_EXIT_ALWAYS:-}" && "${args[$last]}" == *"${TEST_SUMO_CURL_FAIL_URL:-}"* ]]; then
+  exit "$TEST_SUMO_CURL_EXIT_ALWAYS"
+fi
 if [[ -n "${TEST_SUMO_CURL_EXIT_ONCE:-}" && ! -e "$TEST_SUMO_CURL_FAILURE_MARKER" ]]; then
   : > "$TEST_SUMO_CURL_FAILURE_MARKER"
   exit "$TEST_SUMO_CURL_EXIT_ONCE"
@@ -75,6 +80,78 @@ exec "$TEST_SUMO_CURL" "${args[@]}"
 `), 0o700))
 	extra["TEST_SUMO_CURL"] = realCurl
 	extra["TEST_SUMO_CURL_FAILURE_MARKER"] = filepath.Join(sleepDir, "curl-failed-once")
+	if extra["TEST_SUMO_JQ_FAILURE"] != "" {
+		realJQ, err := exec.LookPath("jq")
+		require.NoError(t, err)
+		jqPath := filepath.Join(sleepDir, "jq")
+		jqWrapper := `#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+case "${TEST_SUMO_JQ_FAILURE:-}" in
+  extract-page|partial-page|empty-page|short-page)
+    if [[ "${2:-}" == '.records[] | [.map.cluster_id, .map.cli_token_issuances] | @json | @base64' ]]; then
+      case "$TEST_SUMO_JQ_FAILURE" in
+        partial-page|short-page)
+          "$TEST_SUMO_JQ" -r '.records[:1][] | [.map.cluster_id, .map.cli_token_issuances] | @json | @base64'
+          [[ "$TEST_SUMO_JQ_FAILURE" == short-page ]] && exit 0
+          ;;
+        empty-page) exit 0 ;;
+      esac
+      exit 91
+    fi
+    ;;
+  read-job-id)
+    if [[ "${2:-}" == '.id' ]]; then exit 91; fi
+    ;;
+  read-create-warning)
+    if [[ "${2:-}" == 'if .warning == null then false else (.warning != "") end' ]]; then exit 91; fi
+    ;;
+  read-job-state)
+    if [[ "${2:-}" == '.state' ]]; then exit 91; fi
+    ;;
+  read-job-warnings)
+    if [[ "$args" == *'((.pendingWarnings // []) | length > 0)'* ]]; then exit 91; fi
+    ;;
+  decode-record)
+    if [[ "$args" == *"@base64d"* ]]; then exit 91; fi
+    ;;
+  extract-cluster)
+    if [[ "$args" == *".[0] | strings"* ]]; then exit 91; fi
+    ;;
+  extract-count)
+    if [[ "$args" == *".[1] | strings"* ]]; then exit 91; fi
+    ;;
+  serialize-record)
+    if [[ "$args" == *"{cluster_id:"* ]]; then exit 91; fi
+    ;;
+  read-warning)
+    if [[ "$args" == '-r ((.warning != null) and (.warning != ""))' ]]; then exit 91; fi
+    ;;
+  read-record-count)
+    if [[ "$args" == *".records | length"* ]]; then exit 91; fi
+    ;;
+  sort-records)
+    if [[ "$args" == *"sort_by(.cluster_id)"* ]]; then exit 91; fi
+    ;;
+  decode-sorted-record)
+    if [[ "$args" == *"@base64d"* ]]; then
+      if [[ -e "$TEST_SUMO_JQ_FAILURE_MARKER" ]]; then exit 91; fi
+      : > "$TEST_SUMO_JQ_FAILURE_MARKER"
+    fi
+    ;;
+  encode-cluster)
+    if [[ "${1:-}" == "-c" && "${2:-}" == ".cluster_id" ]]; then exit 91; fi
+    ;;
+  read-validated-count)
+    if [[ "${1:-}" == "-er" && "${2:-}" == ".count | strings" ]]; then exit 91; fi
+    ;;
+esac
+exec "$TEST_SUMO_JQ" "$@"
+`
+		require.NoError(t, os.WriteFile(jqPath, []byte(jqWrapper), 0o700))
+		extra["TEST_SUMO_JQ"] = realJQ
+		extra["TEST_SUMO_JQ_FAILURE_MARKER"] = filepath.Join(sleepDir, "jq-failure-marker")
+	}
 	extra["TEST_SUMO_API_BASE"] = server.URL + "/api"
 	cert := filepath.Join(dir, "sumo-ca.pem")
 	require.NoError(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
@@ -145,7 +222,9 @@ SEARCH_DEADLINE_MS=$(( $(sumo_now_millis) + SUMO_SEARCH_TIMEOUT_SECONDS * 1000 )
 	}
 	cmd := exec.Command("bash", args...)
 	if extra["TEST_SUMO_TRACE"] != "true" {
-		driver := filepath.Join(t.TempDir(), "sumo-helper.sh")
+		// kcov identifies reports by driver name. Keep different programs
+		// separate so search-only tests cannot replace aggregate coverage.
+		driver := filepath.Join(t.TempDir(), fmt.Sprintf("sumo-helper-%x.sh", sha256.Sum256([]byte(program))))
 		require.NoError(t, os.WriteFile(driver, []byte("#!/usr/bin/env bash\n"+program), 0o700))
 		cmd = sumoCommand(t, driver)
 	}

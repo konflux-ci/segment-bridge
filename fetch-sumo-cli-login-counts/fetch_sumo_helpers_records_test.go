@@ -117,6 +117,9 @@ fi
 set -euo pipefail
 args=("$@")
 last=$((${#args[@]} - 1))
+if [[ -n "${TEST_SUMO_CURL_EXIT_ALWAYS:-}" && "${args[$last]}" == *"${TEST_SUMO_CURL_FAIL_URL:-}"* ]]; then
+  exit "$TEST_SUMO_CURL_EXIT_ALWAYS"
+fi
 if [[ -n "${TEST_SUMO_CURL_EXIT_ONCE:-}" && ! -e "$TEST_SUMO_CURL_FAILURE_MARKER" ]]; then
   : > "$TEST_SUMO_CURL_FAILURE_MARKER"
   exit "$TEST_SUMO_CURL_EXIT_ONCE"
@@ -131,6 +134,41 @@ exec "$TEST_SUMO_CURL" "${args[@]:0:$last}" --noproxy '*' "${args[$last]}"
 `), 0o700))
 	extra["TEST_SUMO_CURL"] = realCurl
 	extra["TEST_SUMO_CURL_FAILURE_MARKER"] = filepath.Join(sleepDir, "curl-failed-once")
+	if extra["TEST_SUMO_JQ_FAILURE"] != "" {
+		realJQ, err := exec.LookPath("jq")
+		require.NoError(t, err)
+		jqPath := filepath.Join(sleepDir, "jq")
+		jqWrapper := `#!/usr/bin/env bash
+set -euo pipefail
+args="$*"
+case "${TEST_SUMO_JQ_FAILURE:-}" in
+  extract-page|partial-page|empty-page|short-page)
+    if [[ "${2:-}" == '.records | map({cluster_id:.map.cluster_id, count:.map.cli_token_issuances})' ]]; then
+      case "$TEST_SUMO_JQ_FAILURE" in
+        partial-page|short-page)
+          "$TEST_SUMO_JQ" -c '.records[:1] | map({cluster_id:.map.cluster_id, count:.map.cli_token_issuances})'
+          [[ "$TEST_SUMO_JQ_FAILURE" == short-page ]] && exit 0 ;;
+        empty-page) printf '[]'; exit 0 ;;
+      esac
+      exit 91
+    fi ;;
+  serialize-page)
+    if [[ "${1:-}" == -c && "${2:-}" == '.[]' ]]; then exit 91; fi ;;
+  read-warning)
+    if [[ "$args" == '-r ((.warning != null) and (.warning != ""))' ]]; then exit 91; fi ;;
+  read-record-count)
+    if [[ "$args" == *".records | length"* ]]; then exit 91; fi ;;
+  sort-records)
+    if [[ "$args" == *"sort_by(.cluster_id)"* ]]; then exit 91; fi ;;
+  validate-records)
+    if [[ "$args" == *"map(.cluster_id) as \$ids"* ]]; then exit 91; fi ;;
+
+esac
+exec "$TEST_SUMO_JQ" "$@"
+`
+		require.NoError(t, os.WriteFile(jqPath, []byte(jqWrapper), 0o700))
+		extra["TEST_SUMO_JQ"] = realJQ
+	}
 	extra["TEST_SUMO_API_BASE"] = server.URL + "/api"
 	cert := filepath.Join(dir, "sumo-ca.pem")
 	require.NoError(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
@@ -149,6 +187,7 @@ exec "$TEST_SUMO_CURL" "${args[@]:0:$last}" --noproxy '*' "${args[$last]}"
 	extra["PATH"] = sleepDir + string(os.PathListSeparator) + os.Getenv("PATH")
 	if os.Getenv("SEGMENT_BRIDGE_TEST_IMAGE") != "" {
 		extra["TEST_SUMO_SLEEP"], extra["TEST_SUMO_DATE"], extra["TEST_SUMO_CURL"] = "/usr/bin/sleep", "/usr/bin/date", "/usr/bin/curl"
+		extra["TEST_SUMO_JQ"] = "/usr/bin/jq"
 		extra["PATH"] = sleepDir + ":/usr/local/bin:/usr/bin:/bin"
 	}
 	env := make([]string, 0, len(os.Environ())+len(extra))

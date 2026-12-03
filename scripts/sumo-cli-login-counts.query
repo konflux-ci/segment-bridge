@@ -1,0 +1,23 @@
+// Count successful OpenShift CLI token creations using loopback callbacks.
+// Deduplicate by cluster and audit ID before counting per cluster.
+_index="rh_rhtap_production_audit" "oauthaccesstokens"
+| json "openshift.cluster_id", "auditID" as cluster_id, audit_id
+| json "log_source", "requestURI" as source_kind, request_uri
+| json "objectRef.apiGroup", "objectRef.resource" as api_group, resource
+| json "verb", "stage", "responseStatus.code" as action, audit_stage, status_code
+| json "requestObject.clientName" as oauth_client
+| json "requestObject.redirectURI" as callback_uri
+| json "user.username" as issuer_actor
+| where !isBlank(cluster_id) and !isBlank(audit_id)
+| where callback_uri matches /^http:\/\/127[.]0[.]0[.]1:[0-9]+\/callback$/
+| where source_kind = "openshiftAPI"
+    and request_uri = "/apis/oauth.openshift.io/v1/oauthaccesstokens"
+    and api_group = "oauth.openshift.io"
+    and resource = "oauthaccesstokens"
+    and action = "create"
+    and audit_stage = "ResponseComplete"
+    and status_code = "201"
+    and oauth_client = "openshift-cli-client"
+    and issuer_actor = "system:serviceaccount:openshift-authentication:oauth-openshift"
+| count as event_copies by cluster_id, audit_id
+| count as cli_token_issuances by cluster_id

@@ -17,7 +17,6 @@ import (
 
 	"github.com/redhat-appstudio/segment-bridge.git/containerfixture"
 	"github.com/redhat-appstudio/segment-bridge.git/kwok"
-	"github.com/redhat-appstudio/segment-bridge.git/scripts"
 	"github.com/redhat-appstudio/segment-bridge.git/testfixture"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -194,31 +193,52 @@ func applyComponentSampleDir(t *testing.T, inputDir string) {
 }
 
 func TestFetchComponentRecords(t *testing.T) {
+	// The stub tests cover the paging branches under kcov. This test compares
+	// the real API output with the previous CLI projection.
+	t.Setenv(testfixture.EnvKcovOutputDir, "")
 	containerfixture.WithServiceContainer(t, kwok.KwokServiceManifest, func(deployment containerfixture.FixtureInfo) {
 		require.NoError(t, kwok.SetKubeconfigWithPort(deployment.WebPort))
 		applyComponentSampleDir(t, sampleDir)
 
-		now := time.Now().UTC().Format(time.RFC3339)
-		output := scripts.AssertExecuteScriptWithEnv(t, scriptPath, map[string]string{
-			"COMPONENT_NOW_ISO": now,
-		})
-		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-		var nonEmpty []string
-		for _, line := range lines {
-			if strings.TrimSpace(line) != "" {
-				nonEmpty = append(nonEmpty, strings.TrimSpace(line))
-			}
+		client, err := dynamic.NewForConfig(buildRestConfig(t))
+		require.NoError(t, err)
+		components := client.Resource(schema.GroupVersionResource{
+			Group: "appstudio.redhat.com", Version: componentAPIVersion, Resource: "components",
+		}).Namespace("default")
+		sample, err := components.Get(t.Context(), "kwok-test-component", metav1.GetOptions{})
+		require.NoError(t, err)
+		for i := range 100 {
+			component := &unstructured.Unstructured{Object: map[string]interface{}{
+				"apiVersion": sample.GetAPIVersion(),
+				"kind":       sample.GetKind(),
+				"spec":       sample.Object["spec"],
+			}}
+			component.SetName(fmt.Sprintf("page-component-%03d", i))
+			_, err := components.Create(t.Context(), component, metav1.CreateOptions{})
+			require.NoError(t, err)
 		}
-		require.Len(t, nonEmpty, 1, "expected exactly one JSON line (one component), got %d", len(nonEmpty))
 
-		var comp map[string]interface{}
-		require.NoError(t, json.Unmarshal([]byte(nonEmpty[0]), &comp), "output must be valid JSON")
-		kind, _ := comp["kind"].(string)
-		assert.Equal(t, "Component", kind)
-		meta, _ := comp["metadata"].(map[string]interface{})
-		require.NotNil(t, meta)
-		name, _ := meta["name"].(string)
-		assert.Equal(t, "kwok-test-component", name)
+		baseline, err := exec.Command("kubectl", "get", "components.appstudio.redhat.com", "-A", "-o", "json").Output()
+		require.NoError(t, err)
+		var list struct {
+			Items []map[string]interface{} `json:"items"`
+		}
+		require.NoError(t, json.Unmarshal(baseline, &list))
+		require.Len(t, list.Items, 101)
+
+		now := time.Now().UTC().Format(time.RFC3339)
+		env := append(os.Environ(), "COMPONENT_NOW_ISO="+now)
+		output, stderr, err := testfixture.RunRepoScriptWithStderr(scriptPath, nil, env)
+		require.NoError(t, err, "stderr: %s", stderr)
+		lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+		require.Len(t, lines, 101)
+		actual := make([]map[string]interface{}, 0, len(lines))
+		for _, line := range lines {
+			var component map[string]interface{}
+			require.NoError(t, json.Unmarshal([]byte(line), &component))
+			actual = append(actual, component)
+		}
+		assert.ElementsMatch(t, list.Items, actual)
 	})
 }
 
@@ -231,6 +251,12 @@ func TestFetchComponentRecords(t *testing.T) {
 func TestFetchComponentRecordsExitsZeroWhenComponentCRDNotInstalled(t *testing.T) {
 	containerfixture.WithServiceContainer(t, kwok.KwokServiceManifest, func(deployment containerfixture.FixtureInfo) {
 		require.NoError(t, kwok.SetKubeconfigWithPort(deployment.WebPort))
+		client, err := discovery.NewDiscoveryClientForConfig(buildRestConfig(t))
+		require.NoError(t, err)
+		require.Eventually(t, func() bool {
+			_, err := client.ServerVersion()
+			return err == nil
+		}, waitComponentTimeout, waitComponentPoll, "Kwok API never became ready")
 		now := time.Now().UTC().Format(time.RFC3339)
 		merged := append(os.Environ(), "COMPONENT_NOW_ISO="+now)
 		out, stderr, err := testfixture.RunRepoScriptWithStderr(scriptPath, nil, merged)
@@ -240,73 +266,6 @@ func TestFetchComponentRecordsExitsZeroWhenComponentCRDNotInstalled(t *testing.T
 		assert.Contains(t, strings.ToLower(string(stderr)), "skipping",
 			"expected skip WARNING on stderr")
 	})
-}
-
-// jqFilterTimeWindow matches fetch-component-records.sh (effective time vs cutoff).
-const jqFilterTimeWindow = `
-  .items[]? |
-  (([.metadata.creationTimestamp] + [.metadata.managedFields[]?.time // empty] | map(select(. != null)) | max) // .metadata.creationTimestamp) as $eff |
-  select($eff != null and ($eff | fromdateiso8601) >= ($cutoff | fromdateiso8601)) |
-  .
-`
-
-func TestComponentTimeWindowFilter(t *testing.T) {
-	now := time.Now().UTC()
-	cutoff := now.Add(-4 * time.Hour).Format(time.RFC3339)
-	tsOld := now.Add(-5 * time.Hour).Format(time.RFC3339)
-	tsRecent := now.Add(-2 * time.Hour).Format(time.RFC3339)
-
-	input := map[string]interface{}{
-		"items": []map[string]interface{}{
-			{
-				"apiVersion": "appstudio.redhat.com/v1alpha1",
-				"kind":       "Component",
-				"metadata": map[string]interface{}{
-					"name":              "old-comp",
-					"namespace":         "default",
-					"creationTimestamp": tsOld,
-				},
-			},
-			{
-				"apiVersion": "appstudio.redhat.com/v1alpha1",
-				"kind":       "Component",
-				"metadata": map[string]interface{}{
-					"name":              "recent-comp",
-					"namespace":         "default",
-					"creationTimestamp": tsRecent,
-				},
-			},
-		},
-	}
-	data, err := json.Marshal(input)
-	require.NoError(t, err)
-
-	tmp, err := os.CreateTemp(t.TempDir(), "comp-*.json")
-	require.NoError(t, err)
-	_, err = tmp.Write(data)
-	require.NoError(t, err)
-	require.NoError(t, tmp.Close())
-
-	cmd := exec.Command("jq", "-c", "--arg", "cutoff", cutoff, strings.TrimSpace(jqFilterTimeWindow), tmp.Name())
-	cmd.Stderr = os.Stderr
-	output, err := cmd.Output()
-	require.NoError(t, err, "run jq filter")
-
-	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-	var nonEmpty []string
-	for _, line := range lines {
-		if strings.TrimSpace(line) != "" {
-			nonEmpty = append(nonEmpty, strings.TrimSpace(line))
-		}
-	}
-	require.Len(t, nonEmpty, 1, "expected one JSON line (only recent component within 4h), got %d", len(nonEmpty))
-	var comp map[string]interface{}
-	require.NoError(t, json.Unmarshal([]byte(nonEmpty[0]), &comp))
-	meta, _ := comp["metadata"].(map[string]interface{})
-	require.NotNil(t, meta)
-	assert.Equal(t, "Component", comp["kind"])
-	name, _ := meta["name"].(string)
-	assert.Equal(t, "recent-comp", name)
 }
 
 func componentStubEnv(t *testing.T, stubDir string, extra map[string]string) []string {

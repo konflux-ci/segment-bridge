@@ -235,11 +235,11 @@ func timeoutOrExecError(ctx context.Context, execPath string, err error) error {
 			return fmt.Errorf(
 				"kcov-wrapped script timed out after %v "+
 					"— likely a kcov hang, not a script "+
-					"error: %w", hostScriptTimeout, ctx.Err())
+					"error (%v): %w", hostScriptTimeout, err, ctx.Err())
 		}
 		return fmt.Errorf(
-			"script timed out after %v: %w",
-			hostScriptTimeout, ctx.Err())
+			"script timed out after %v (%v): %w",
+			hostScriptTimeout, err, ctx.Err())
 	}
 	return fmt.Errorf("error executing script: %w", err)
 }

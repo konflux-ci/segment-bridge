@@ -2,6 +2,7 @@ package testfixture
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -9,7 +10,9 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // Environment variables controlling optional container execution for script tests.
@@ -20,6 +23,14 @@ const (
 	containerBinDir     = "/usr/local/bin"
 	kubeconfigEnvVar    = "KUBECONFIG"
 	envFileMode         = 0o600
+
+	// hostScriptTimeout is the per-command deadline for host-mode script
+	// execution. Five minutes is generous relative to typical runtimes
+	// (~55 s for the slowest script) but well under Go's default 10 m
+	// test timeout. When kcov instrumentation hangs, this deadline kills
+	// the entire process group instead of letting cmd.Output block until
+	// the Go test timeout panics the test.
+	hostScriptTimeout = 5 * time.Minute
 )
 
 // Basenames of scripts copied into the segment-bridge image (see Dockerfile).
@@ -147,7 +158,9 @@ func ScriptBundledInBridgeImage(basename string) bool {
 func RunRepoScript(scriptPath string, stdin *os.File, env []string, args ...string) ([]byte, error) {
 	image := strings.TrimSpace(os.Getenv(EnvTestImage))
 	if image == "" {
-		return runOnHost(scriptPath, stdin, env, args)
+		ctx, cancel := context.WithTimeout(context.Background(), hostScriptTimeout)
+		defer cancel()
+		return runOnHost(ctx, scriptPath, stdin, env, args)
 	}
 	return runInContainer(scriptPath, stdin, env, args, image, nil)
 }
@@ -162,37 +175,73 @@ func RunRepoScriptWithStderr(scriptPath string, stdin *os.File, env []string, ar
 		out, runErr := runInContainer(scriptPath, stdin, env, args, image, &stderrBuf)
 		return out, stderrBuf.Bytes(), runErr
 	}
-	return runOnHostWithStderr(scriptPath, stdin, env, args)
+	ctx, cancel := context.WithTimeout(context.Background(), hostScriptTimeout)
+	defer cancel()
+	return runOnHostWithStderr(ctx, scriptPath, stdin, env, args)
 }
 
-func runOnHost(scriptPath string, stdin *os.File, env []string, args []string) ([]byte, error) {
+func runOnHost(ctx context.Context, scriptPath string, stdin *os.File, env []string, args []string) ([]byte, error) {
 	execPath, execArgs := kcovWrap(scriptPath, args)
-	cmd := exec.Command(execPath, execArgs...)
+	cmd := exec.CommandContext(ctx, execPath, execArgs...)
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
 	cmd.Env = env
+	setPgidAndCancel(cmd)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("error executing script: %w", err)
+		return nil, timeoutOrExecError(ctx, execPath, err)
 	}
 	return out, nil
 }
 
-func runOnHostWithStderr(scriptPath string, stdin *os.File, env []string, args []string) ([]byte, []byte, error) {
+func runOnHostWithStderr(ctx context.Context, scriptPath string, stdin *os.File, env []string, args []string) ([]byte, []byte, error) {
 	execPath, execArgs := kcovWrap(scriptPath, args)
-	cmd := exec.Command(execPath, execArgs...)
+	cmd := exec.CommandContext(ctx, execPath, execArgs...)
 	if stdin != nil {
 		cmd.Stdin = stdin
 	}
 	cmd.Env = env
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
+	setPgidAndCancel(cmd)
 	out, err := cmd.Output()
 	if err != nil {
-		return nil, stderrBuf.Bytes(), fmt.Errorf("error executing script: %w", err)
+		return nil, stderrBuf.Bytes(), timeoutOrExecError(ctx, execPath, err)
 	}
 	return out, stderrBuf.Bytes(), nil
+}
+
+// setPgidAndCancel configures cmd to run in its own process group and,
+// on context cancellation, to kill the entire group. This prevents
+// orphaned kcov/bash child processes from holding pipes open after a
+// timeout.
+func setPgidAndCancel(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		// Kill the entire process group (negative PID) so kcov and
+		// all of its children are terminated.
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+	cmd.WaitDelay = 5 * time.Second
+}
+
+// timeoutOrExecError returns a descriptive error that distinguishes a
+// context deadline/cancellation (likely a kcov hang) from a normal
+// script execution failure.
+func timeoutOrExecError(ctx context.Context, execPath string, err error) error {
+	if ctx.Err() != nil {
+		if execPath == "kcov" {
+			return fmt.Errorf(
+				"kcov-wrapped script timed out after %v "+
+					"— likely a kcov hang, not a script "+
+					"error: %w", hostScriptTimeout, ctx.Err())
+		}
+		return fmt.Errorf(
+			"script timed out after %v: %w",
+			hostScriptTimeout, ctx.Err())
+	}
+	return fmt.Errorf("error executing script: %w", err)
 }
 
 // kcovWrap prepends kcov to the command when KCOV_OUTPUT_DIR is set and kcov

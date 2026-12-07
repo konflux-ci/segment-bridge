@@ -1,6 +1,6 @@
 module github.com/redhat-appstudio/segment-bridge.git
 
-go 1.27.0
+go 1.27.4
 
 require (
 	github.com/lithammer/dedent v1.1.0

@@ -47,7 +47,7 @@ type mockOCConfig struct {
 	// NamespacesJSON is the raw JSON returned for tenant namespace listings.
 	// Defaults to {"items":[]}.
 	NamespacesJSON string
-	// ComponentsJSON is the raw JSON returned for Component listings.
+	// ComponentsJSON is the JSON returned for the first raw Component list page.
 	// Defaults to {"items":[]}.
 	ComponentsJSON string
 	// FailKonfluxGet makes the Konflux CR fetch exit 1, simulating a
@@ -122,7 +122,7 @@ case "$*" in
   *"get ns"*)
     cat "$DIR/namespaces.json"
     ;;
-  *"get components.appstudio.redhat.com"*)
+  *"get --raw /apis/appstudio.redhat.com/v1alpha1/components?limit=100")
     cat "$DIR/components.json"
     ;;
   *)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -37,6 +38,7 @@ func newSumoTestServer(t *testing.T, handler http.Handler) *httptest.Server {
 
 type sumoJobCalls struct {
 	polls, records, deletes atomic.Int32
+	created                 chan []byte
 }
 
 // newSumoJobServer supplies static lifecycle responses. Tests with pagination,
@@ -53,12 +55,21 @@ func newSumoJobServer(t *testing.T, createBody, statusBody, recordsBody string, 
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal([]byte(createBody), &created) // Invalid create bodies are intentional fixtures.
-	calls := &sumoJobCalls{}
+	calls := &sumoJobCalls{created: make(chan []byte, 1)}
 	base := "/api/v2/search/jobs"
 	job := base + "/" + created.ID
 	server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == base:
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read create request: %v", err)
+			}
+			select {
+			case calls.created <- body:
+			default:
+				t.Error("search creation must not be repeated")
+			}
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(createBody))
 		case r.Method == http.MethodGet && r.URL.Path == job:

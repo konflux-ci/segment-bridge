@@ -69,6 +69,7 @@ http_request() {
       --disable
       --config "$AUTH_CONFIG_FILE"
       --silent --proto '=https'
+      --path-as-is
       --connect-timeout "$REQUEST_CONNECT_TIMEOUT_SECONDS"
       --max-time "$request_timeout"
       --write-out $'\n%{http_code}'

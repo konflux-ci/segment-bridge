@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,6 +33,50 @@ func newSumoTestServer(t *testing.T, handler http.Handler) *httptest.Server {
 	server.StartTLS()
 	t.Cleanup(server.Close)
 	return server
+}
+
+type sumoJobCalls struct {
+	polls, records, deletes atomic.Int32
+}
+
+// newSumoJobServer supplies static lifecycle responses. Tests with pagination,
+// changing states, or privacy inspection keep their specialized handlers.
+func newSumoJobServer(t *testing.T, createBody, statusBody, recordsBody string, deleteStatus int) (*httptest.Server, *sumoJobCalls) {
+	t.Helper()
+	if createBody == "" {
+		createBody = `{"id":"job"}`
+	}
+	if statusBody == "" {
+		statusBody = `{"state":"DONE GATHERING RESULTS","recordCount":0}`
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal([]byte(createBody), &created) // Invalid create bodies are intentional fixtures.
+	calls := &sumoJobCalls{}
+	base := "/api/v2/search/jobs"
+	job := base + "/" + created.ID
+	server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == base:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(createBody))
+		case r.Method == http.MethodGet && r.URL.Path == job:
+			calls.polls.Add(1)
+			_, _ = w.Write([]byte(statusBody))
+		case r.Method == http.MethodGet && r.URL.Path == job+"/records":
+			calls.records.Add(1)
+			_, _ = w.Write([]byte(recordsBody))
+		case r.Method == http.MethodDelete && r.URL.Path == job:
+			calls.deletes.Add(1)
+			w.WriteHeader(deleteStatus)
+			_, _ = w.Write([]byte(`{"message":"CLEANUP_BODY_MUST_NOT_BE_LOGGED"}`))
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	}))
+	return server, calls
 }
 
 func testEnvironment(t *testing.T, server *httptest.Server, extra map[string]string) []string {

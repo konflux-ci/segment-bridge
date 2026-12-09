@@ -48,6 +48,14 @@
       "matchStrings": ["(?:^|\\n)\\s*go\\s*=\\s*\"(?<currentValue>[\\d.]+)\""],
       "depNameTemplate": "golang",
       "datasourceTemplate": "golang-version"
+    },
+    {
+      "customType": "regex",
+      "description": "Go version in .pre-commit-config.yaml golangci-lint language_version (must match go.mod)",
+      "managerFilePatterns": [".pre-commit-config.yaml"],
+      "matchStrings": ["language_version:\\s*\"(?<currentValue>[\\d.]+)\""],
+      "depNameTemplate": "golang",
+      "datasourceTemplate": "golang-version"
     }
   ],
   "packageRules": [

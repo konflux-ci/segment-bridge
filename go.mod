@@ -1,15 +1,15 @@
 module github.com/redhat-appstudio/segment-bridge.git
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/lithammer/dedent v1.1.0
 	github.com/stretchr/testify v1.12.1
 	golang.org/x/exp v0.0.0-20261128033645-f63ec7c7eed0
 	gopkg.in/yaml.v3 v3.0.1
-	k8s.io/api v0.37.3
-	k8s.io/apimachinery v0.37.3
-	k8s.io/client-go v0.37.3
+	k8s.io/api v0.37.4
+	k8s.io/apimachinery v0.37.4
+	k8s.io/client-go v0.37.4
 )
 
 require (

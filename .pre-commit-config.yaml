@@ -53,7 +53,7 @@ repos:
           - --verbose
         language_version: "1.27.4"
     repo: https://github.com/golangci/golangci-lint
-    rev: v2.15.0
+    rev: v2.16.0
   - hooks:
       - id: gitleaks
     repo: https://github.com/gitleaks/gitleaks

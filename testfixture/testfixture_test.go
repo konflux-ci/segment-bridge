@@ -1,8 +1,12 @@
 package testfixture
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -106,4 +110,73 @@ func TestEnvSliceToMapLastWins(t *testing.T) {
 	m := envSliceToMap([]string{"A=1", "B=2", "A=3"})
 	assert.Equal(t, "3", m["A"])
 	assert.Equal(t, "2", m["B"])
+}
+
+func TestRunOnHostTimesOutHungSubprocess(t *testing.T) {
+	t.Setenv(EnvTestImage, "")
+	// Ensure kcov is not involved so the test is deterministic.
+	t.Setenv(EnvKcovOutputDir, "")
+
+	script := createTempScript(t, "#!/bin/bash\nsleep 999")
+	defer os.Remove(script)
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(), 2*time.Second)
+	defer cancel()
+
+	_, err := runOnHost(ctx, script, nil, nil, nil)
+	require.Error(t, err, "expected timeout error, got nil")
+	assert.True(t, errors.Is(err, context.DeadlineExceeded),
+		"expected DeadlineExceeded, got: %v", err)
+	assert.Contains(t, err.Error(), "timed out")
+}
+
+func TestRunOnHostWithStderrTimesOutHungSubprocess(t *testing.T) {
+	t.Setenv(EnvTestImage, "")
+	t.Setenv(EnvKcovOutputDir, "")
+
+	script := createTempScript(t, "#!/bin/bash\nsleep 999")
+	defer os.Remove(script)
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(), 2*time.Second)
+	defer cancel()
+
+	_, _, err := runOnHostWithStderr(ctx, script, nil, nil, nil)
+	require.Error(t, err, "expected timeout error, got nil")
+	assert.True(t, errors.Is(err, context.DeadlineExceeded),
+		"expected DeadlineExceeded, got: %v", err)
+	assert.Contains(t, err.Error(), "timed out")
+}
+
+func TestRunOnHostKcovTimeoutMessage(t *testing.T) {
+	t.Setenv(EnvTestImage, "")
+
+	kcovPath, err := exec.LookPath("kcov")
+	if err != nil {
+		t.Skip("kcov not installed — skipping kcov error message test")
+	}
+
+	// Create a script that hangs and set KCOV_OUTPUT_DIR so kcovWrap
+	// wraps the command with kcov.
+	script := createTempScript(t, "#!/bin/bash\nsleep 999")
+	defer os.Remove(script)
+	t.Setenv(EnvKcovOutputDir, t.TempDir())
+
+	// Verify kcovWrap actually selects kcov.
+	execPath, _ := kcovWrap(script, nil)
+	if execPath != "kcov" {
+		t.Skipf("kcovWrap did not select kcov (got %q); "+
+			"kcov binary at %s may be unusable", execPath, kcovPath)
+	}
+
+	ctx, cancel := context.WithTimeout(
+		context.Background(), 2*time.Second)
+	defer cancel()
+
+	_, runErr := runOnHost(ctx, script, nil, nil, nil)
+	require.Error(t, runErr)
+	assert.Contains(t, runErr.Error(), "kcov-wrapped script timed out")
+	assert.Contains(t, runErr.Error(), "likely a kcov hang")
+	assert.True(t, errors.Is(runErr, context.DeadlineExceeded))
 }

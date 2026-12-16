@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Sourceable aggregate pagination and NDJSON serialization. Source sumo-http.sh
-# and sumo-search.sh first. The caller owns limits and private output files.
+# and sumo-search.sh first. The caller owns CLUSTER_ID, limits, and private files.
 
 valid_record_page() {
-  response_jq -e '
+  # jq expands $cluster_id from --arg, not the shell.
+  # shellcheck disable=SC2016
+  response_jq -e --arg cluster_id "$CLUSTER_ID" '
       ((.warning == null) or (.warning | type == "string")) and
       (.records | type == "array") and
       all(.records[].map;
         type == "object" and keys == ["cli_token_issuances", "cluster_id"] and
         (.cluster_id | type == "string" and length > 0) and
+        .cluster_id == $cluster_id and
         (.cli_token_issuances | type == "string" and test("\\A(0|[1-9][0-9]*)\\z")))
     ' >/dev/null
 }
@@ -44,7 +47,7 @@ fetch_records() {
     fi
     http_status_ok "aggregate records page" 200 || return 1
     if ! valid_record_page; then
-      error "aggregate records page had an invalid response or malformed count"
+      error "aggregate records page had an invalid response, unexpected cluster ID, or malformed count"
       return 1
     fi
     page_warning=$(response_jq -r '((.warning != null) and (.warning != ""))') || {

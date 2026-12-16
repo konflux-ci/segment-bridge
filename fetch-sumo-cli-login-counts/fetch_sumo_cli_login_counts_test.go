@@ -4,12 +4,96 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
+
+func TestFetcherRejectsInvalidScopeBeforeNetworkAccess(t *testing.T) {
+	var requests atomic.Int32
+	server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	for name, values := range map[string][]string{
+		"CLUSTER_ID":       {"", "anonymous", "cluster-name", localClusterID + "\n", localClusterID + "\r", `" | count`, strings.Repeat("1", 36)},
+		"SUMO_AUDIT_INDEX": {"", "*", `rh_*`, `a" | count`, "audit\n", "audit\r", "audit name", ".audit", strings.Repeat("a", 129)},
+	} {
+		for _, value := range values {
+			t.Run(name+"="+value, func(t *testing.T) {
+				stdout, stderr, err := runFetcher(t, server, map[string]string{name: value})
+				require.Error(t, err)
+				require.Empty(t, stdout)
+				require.Contains(t, string(stderr), name)
+			})
+		}
+	}
+	require.Zero(t, requests.Load())
+}
+
+func TestFetcherScopesSearchToConfiguredClusterAndIndex(t *testing.T) {
+	for _, tc := range []struct{ index, clusterID string }{
+		{"rh_rhtap_production_audit", localClusterID},
+		{"rh_rhtap_stage_audit", "22222222-2222-4222-8222-222222222222"},
+	} {
+		t.Run(tc.index, func(t *testing.T) {
+			server, calls := newSumoJobServer(t, "", "", "", http.StatusOK)
+			stdout, stderr, err := runFetcher(t, server, map[string]string{
+				"CLUSTER_ID": tc.clusterID, "SUMO_AUDIT_INDEX": tc.index,
+			})
+			require.NoError(t, err, "%s", stderr)
+			require.Empty(t, stdout)
+			require.Empty(t, stderr)
+			var body struct {
+				Query               string `json:"query"`
+				RequiresRawMessages string `json:"requiresRawMessages"`
+			}
+			require.NoError(t, json.Unmarshal(<-calls.created, &body))
+			want := strings.ReplaceAll(baselineQuery, "rh_rhtap_production_audit", tc.index)
+			want = strings.ReplaceAll(want, localClusterID, tc.clusterID)
+			require.Equal(t, want, queryWithoutComments(body.Query))
+			require.Equal(t, "false", body.RequiresRawMessages)
+			require.EqualValues(t, 1, calls.deletes.Load())
+		})
+	}
+}
+
+func TestFetcherUsesProvidedAuthConfig(t *testing.T) {
+	var requests atomic.Int32
+	server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, key, ok := r.BasicAuth()
+		if !ok || id != "caller-id" || key != "caller-key" {
+			t.Error("request did not use caller-owned auth config")
+		}
+		requests.Add(1)
+		switch r.Method {
+		case http.MethodPost:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"job"}`))
+		case http.MethodGet:
+			_, _ = w.Write([]byte(`{"state":"DONE GATHERING RESULTS","recordCount":0}`))
+		case http.MethodDelete:
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Error("unexpected request method")
+		}
+	}))
+	config := filepath.Join(t.TempDir(), "curl-auth.conf")
+	require.NoError(t, os.WriteFile(config, []byte("user = \"caller-id:caller-key\"\n"), 0o600))
+	stdout, stderr, err := runFetcher(t, server, map[string]string{
+		"SUMO_AUTH_CONFIG_FILE": config, "SUMO_ACCESS_ID": "", "SUMO_ACCESS_KEY": "",
+	})
+	require.NoError(t, err, "%s", stderr)
+	require.Empty(t, stdout)
+	require.Empty(t, stderr)
+	require.EqualValues(t, 3, requests.Load())
+	require.FileExists(t, config, "the caller owns cleanup of its auth file")
+}
 
 func TestFetcherIgnoresWindowBoundariesFromEnvironment(t *testing.T) {
 	server, calls := newSumoJobServer(t, "", "", "", http.StatusOK)
@@ -65,12 +149,12 @@ func TestFetcherUsesCurrentFourHourWindow(t *testing.T) {
 
 func TestFetcherEmitsNonEmptyAggregateWithFixedWindow(t *testing.T) {
 	server, calls := newSumoJobServer(t, "", `{"state":"DONE GATHERING RESULTS","recordCount":1}`,
-		`{"fields":[],"records":[{"map":{"cluster_id":"cluster-123","cli_token_issuances":"7"}}]}`, http.StatusOK)
+		`{"fields":[],"records":[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"7"}}]}`, http.StatusOK)
 
 	stdout, stderr, err := runFetcher(t, server, nil)
 	require.NoError(t, err, "fetcher failed: %s", stderr)
 	require.Empty(t, stderr)
-	want := `{"cluster_id":"cluster-123","window_start":"` + windowStart +
+	want := `{"cluster_id":"11111111-1111-4111-8111-111111111111","window_start":"` + windowStart +
 		`","window_end":"` + windowEnd + `","count":7}` + "\n"
 	require.Equal(t, want, string(stdout))
 	require.EqualValues(t, 1, calls.deletes.Load())
@@ -140,6 +224,7 @@ func TestFetcherRejectsInvalidConfigurationBeforeNetworkAccess(t *testing.T) {
 		{"SUMO_SEARCH_TIMEOUT_SECONDS": "0"}, {"SUMO_SEARCH_TIMEOUT_SECONDS": "86401"},
 		{"SUMO_RECORDS_PAGE_SIZE": "01"}, {"SUMO_RECORDS_PAGE_SIZE": "10001"},
 		{"SUMO_CA_CERT_PATH": "/nonexistent/sumo-ca.pem"},
+		{"SUMO_AUTH_CONFIG_FILE": "/nonexistent/sumo-auth.conf"},
 	} {
 		stdout, stderr, err := runFetcher(t, server, env)
 		require.Error(t, err)

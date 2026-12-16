@@ -42,7 +42,7 @@ source "$REALDIR/lib/toggle.sh"
 # similarly named environment variables.
 #
 # Cluster ID used for namespace hashing (anonymization).
-# On OpenShift: typically set to ClusterVersion UID
+# On OpenShift: Konflux public-info clusterId (currently ClusterVersion.spec.clusterID)
 # On vanilla K8s: typically set to kube-system namespace UID
 # The CronJob/Operator is responsible for setting this value.
 CLUSTER_ID="${CLUSTER_ID:-anonymous}"

@@ -16,6 +16,7 @@ const (
 	windowEnd     = "2026-11-25T14:06:05Z"
 	baselineQuery = `_index="rh_rhtap_production_audit" "oauthaccesstokens"
 | json "openshift.cluster_id", "auditID" as cluster_id, audit_id
+| where cluster_id = "11111111-1111-4111-8111-111111111111"
 | json "log_source", "requestURI" as source_kind, request_uri
 | json "objectRef.apiGroup", "objectRef.resource" as api_group, resource
 | json "verb", "stage", "responseStatus.code" as action, audit_stage, status_code
@@ -179,6 +180,8 @@ JOB_RECORD_COUNT=0
 WARNING_SEEN=false
 REQUEST_FILE="$TMP_DIR/request.json"
 QUERY=$(cat ../scripts/sumo-cli-login-counts.query)
+QUERY="${QUERY//__CLUSTER_ID__/$CLUSTER_ID}"
+QUERY="${QUERY//__SUMO_AUDIT_INDEX__/$SUMO_AUDIT_INDEX}"
 START=2026-11-25T10:06:05Z
 END=2026-11-25T14:06:05Z
 `

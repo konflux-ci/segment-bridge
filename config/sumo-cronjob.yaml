@@ -1,0 +1,70 @@
+---
+# Runtime contract for the separate, operator-managed Sumo job on each cluster.
+# Keep separate from config/base: the operator enables and configures this job.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: segment-bridge-sumo
+  namespace: segment-bridge
+spec:
+  schedule: "0 */4 * * *"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      # A new fetch uses a new trailing window; let the uploader retry instead.
+      backoffLimit: 0
+      template:
+        spec:
+          automountServiceAccountToken: false
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: sumo
+              # The operator supplies its pinned, published Segment Bridge image.
+              image: quay.io/konflux-ci/segment-bridge:latest
+              command: ["/usr/local/bin/sumo-main-job.sh"]
+              env:
+                # Required: operator injects ClusterVersion.spec.clusterID for
+                # audit filtering and event hashing, matching Tekton's hash input.
+                - name: CLUSTER_ID
+                  value: ""
+                # Required: rh_rhtap_stage_audit or rh_rhtap_production_audit.
+                - name: SUMO_AUDIT_INDEX
+                  value: ""
+                - name: SEGMENT_WRITE_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: segment-write-key
+                      key: SEGMENT_WRITE_KEY
+                - name: SUMO_ACCESS_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: segment-bridge-sumo-config
+                      key: SUMO_ACCESS_ID
+                - name: SUMO_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: segment-bridge-sumo-config
+                      key: SUMO_ACCESS_KEY
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  cpu: 200m
+                  memory: 256Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                capabilities:
+                  drop: ["ALL"]
+                readOnlyRootFilesystem: true
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: tmp
+              emptyDir: {}

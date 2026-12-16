@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestSumoAggregateEmitsSortedAggregateRecordsAndDeletesJob(t *testing.T) {
+func TestSumoAggregateEmitsLocalRecordAndDeletesJob(t *testing.T) {
 	var mu sync.Mutex
 	var requestPaths []string
 	server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,13 +45,6 @@ func TestSumoAggregateEmitsSortedAggregateRecordsAndDeletesJob(t *testing.T) {
 				http.Error(w, "invalid request", http.StatusBadRequest)
 				return
 			}
-			query, err := os.ReadFile("../scripts/sumo-cli-login-counts.query")
-			if err != nil {
-				t.Errorf("read query asset: %v", err)
-			}
-			if got := queryWithoutComments(string(query)); got != baselineQuery {
-				t.Errorf("query asset differs from the validated predicate")
-			}
 			if queryWithoutComments(body.Query) != baselineQuery || body.From != windowStart || body.To != windowEnd || body.Timezone != "UTC" || body.IntervalTimeType != "messageTime" || body.RequiresRawMessages != "false" {
 				t.Errorf("unexpected search request fields: from=%q to=%q timezone=%q interval=%q requiresRawMessages=%q",
 					body.From, body.To, body.Timezone, body.IntervalTimeType, body.RequiresRawMessages)
@@ -59,20 +52,15 @@ func TestSumoAggregateEmitsSortedAggregateRecordsAndDeletesJob(t *testing.T) {
 			w.WriteHeader(http.StatusAccepted)
 			_, _ = w.Write([]byte(`{"id":"job-123"}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/search/jobs/job-123":
-			_, _ = w.Write([]byte(`{"state":"DONE GATHERING RESULTS","messageCount":999,"recordCount":3,"pendingWarnings":[],"pendingErrors":[]}`))
+			_, _ = w.Write([]byte(`{"state":"DONE GATHERING RESULTS","messageCount":999,"recordCount":1,"pendingWarnings":[],"pendingErrors":[]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/search/jobs/job-123/records":
 			if got := r.URL.Query().Get("limit"); got != "2" {
 				t.Errorf("unexpected records limit %q", got)
 			}
-			switch r.URL.Query().Get("offset") {
-			case "0":
-				_, _ = w.Write([]byte(`{"fields":[],"records":[{"map":{"cluster_id":"uuid-b","cli_token_issuances":"2"}},{"map":{"cluster_id":"uuid-a","cli_token_issuances":"12"}}]}`))
-			case "2":
-				_, _ = w.Write([]byte(`{"fields":[],"records":[{"map":{"cluster_id":"uuid-c","cli_token_issuances":"0"}}]}`))
-			default:
-				t.Errorf("unexpected record offset %q", r.URL.Query().Get("offset"))
-				http.Error(w, "unexpected offset", http.StatusBadRequest)
+			if got := r.URL.Query().Get("offset"); got != "0" {
+				t.Errorf("unexpected records offset %q", got)
 			}
+			_, _ = w.Write([]byte(`{"fields":[],"records":[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"12"}}]}`))
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v2/search/jobs/job-123":
 			_, _ = w.Write([]byte(`{"jobId":"job-123"}`))
 		default:
@@ -87,11 +75,7 @@ func TestSumoAggregateEmitsSortedAggregateRecordsAndDeletesJob(t *testing.T) {
 	})
 	require.NoError(t, err, "fetcher failed: %s", string(stderr))
 	require.Empty(t, string(stderr))
-	require.Equal(t, strings.Join([]string{
-		`{"cluster_id":"uuid-a","window_start":"2026-11-25T10:06:05Z","window_end":"2026-11-25T14:06:05Z","count":12}`,
-		`{"cluster_id":"uuid-b","window_start":"2026-11-25T10:06:05Z","window_end":"2026-11-25T14:06:05Z","count":2}`,
-		`{"cluster_id":"uuid-c","window_start":"2026-11-25T10:06:05Z","window_end":"2026-11-25T14:06:05Z","count":0}`,
-	}, "\n")+"\n", string(stdout))
+	require.Equal(t, `{"cluster_id":"11111111-1111-4111-8111-111111111111","window_start":"2026-11-25T10:06:05Z","window_end":"2026-11-25T14:06:05Z","count":12}`+"\n", string(stdout))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -99,7 +83,6 @@ func TestSumoAggregateEmitsSortedAggregateRecordsAndDeletesJob(t *testing.T) {
 		"POST /api/v2/search/jobs",
 		"GET /api/v2/search/jobs/job-123",
 		"GET /api/v2/search/jobs/job-123/records?offset=0&limit=2",
-		"GET /api/v2/search/jobs/job-123/records?offset=2&limit=2",
 		"DELETE /api/v2/search/jobs/job-123",
 	}, requestPaths)
 }
@@ -111,7 +94,7 @@ func TestSumoAggregateRejectsWarningOnAggregateRecordsPageAndDeletesJob(t *testi
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server, calls := newSumoJobServer(t, "", `{"state":"DONE GATHERING RESULTS","recordCount":1}`,
-				fmt.Sprintf(`{"warning":%s,"records":[{"map":{"cluster_id":"uuid-a","cli_token_issuances":"1"}}]}`, test.warning), http.StatusOK)
+				fmt.Sprintf(`{"warning":%s,"records":[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}}]}`, test.warning), http.StatusOK)
 			stdout, stderr, err := runSumoAggregate(t, server, nil)
 			require.Error(t, err)
 			require.Empty(t, stdout)
@@ -127,10 +110,10 @@ func TestSumoAggregateRejectsMalformedAggregateCountsAndDeletesJob(t *testing.T)
 		name string
 		row  string
 	}{
-		{name: "negative", row: `{"cluster_id":"uuid-a","cli_token_issuances":"-1"}`},
-		{name: "fractional", row: `{"cluster_id":"uuid-a","cli_token_issuances":"1.5"}`},
-		{name: "trailing newline", row: `{"cluster_id":"uuid-a","cli_token_issuances":"1\n"}`},
-		{name: "missing count", row: `{"cluster_id":"uuid-a"}`},
+		{name: "negative", row: `{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"-1"}`},
+		{name: "fractional", row: `{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1.5"}`},
+		{name: "trailing newline", row: `{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1\n"}`},
+		{name: "missing count", row: `{"cluster_id":"11111111-1111-4111-8111-111111111111"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server, calls := newSumoJobServer(t, "", `{"state":"DONE GATHERING RESULTS","recordCount":1}`,
@@ -161,13 +144,13 @@ func TestSumoAggregateDoesNotLogOrPersistUnvalidatedData(t *testing.T) {
 		{
 			name:       "reject raw audit fields mixed with aggregates",
 			statusBody: `{"state":"DONE GATHERING RESULTS","recordCount":1}`,
-			recordBody: `{"records":[{"map":{"cluster_id":"uuid-a","cli_token_issuances":"1","_raw":"PRIVATE_AUDIT_DATA"}}]}`,
+			recordBody: `{"records":[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1","_raw":"PRIVATE_AUDIT_DATA"}}]}`,
 			wantError:  true,
 		},
 		{
 			name:       "discard response metadata before persistence",
 			statusBody: `{"state":"DONE GATHERING RESULTS","recordCount":1}`,
-			recordBody: `{"diagnostic":"PRIVATE_AUDIT_DATA","records":[{"map":{"cluster_id":"uuid-a","cli_token_issuances":"1"}}]}`,
+			recordBody: `{"diagnostic":"PRIVATE_AUDIT_DATA","records":[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}}]}`,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -215,7 +198,7 @@ func TestSumoAggregateDoesNotLogOrPersistUnvalidatedData(t *testing.T) {
 				require.Empty(t, stdout)
 			} else {
 				require.NoError(t, err, "fetcher failed: %s", stderr)
-				require.JSONEq(t, `{"cluster_id":"uuid-a","window_start":"2026-11-25T10:06:05Z","window_end":"2026-11-25T14:06:05Z","count":1}`, string(stdout))
+				require.JSONEq(t, `{"cluster_id":"11111111-1111-4111-8111-111111111111","window_start":"2026-11-25T10:06:05Z","window_end":"2026-11-25T14:06:05Z","count":1}`, string(stdout))
 			}
 			require.NotContains(t, string(stdout), private)
 			require.NotContains(t, string(stderr), private)
@@ -290,10 +273,10 @@ func TestSumoAggregateWithholdsIncompleteOrUncleanedResults(t *testing.T) {
 		{"missing page", 1, `[]`, http.StatusOK, "ended before"},
 		{"empty result cleanup succeeds", 0, `[]`, http.StatusOK, ""},
 		{"empty result cleanup failed", 0, `[]`, http.StatusInternalServerError, "cleanup failed"},
-		{"oversized page", 1, `[{"map":{"cluster_id":"a","cli_token_issuances":"1"}},{"map":{"cluster_id":"b","cli_token_issuances":"2"}}]`, http.StatusOK, "exceeded the completed job"},
-		{"duplicate cluster", 2, `[{"map":{"cluster_id":"a","cli_token_issuances":"1"}},{"map":{"cluster_id":"a","cli_token_issuances":"2"}}]`, http.StatusOK, "duplicate cluster"},
-		{"deletion failed", 1, `[{"map":{"cluster_id":"a","cli_token_issuances":"1"}}]`, http.StatusInternalServerError, "cleanup failed"},
-		{"large integer", 1, `[{"map":{"cluster_id":"a","cli_token_issuances":"9007199254740993"}}]`, http.StatusOK, ""},
+		{"oversized page", 1, `[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}},{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"2"}}]`, http.StatusOK, "exceeded the completed job"},
+		{"duplicate cluster", 2, `[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}},{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"2"}}]`, http.StatusOK, "duplicate cluster"},
+		{"deletion failed", 1, `[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}}]`, http.StatusInternalServerError, "cleanup failed"},
+		{"large integer", 1, `[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"9007199254740993"}}]`, http.StatusOK, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server, calls := newSumoJobServer(t, "",
@@ -321,7 +304,7 @@ func TestSumoAggregateWithholdsIncompleteOrUncleanedResults(t *testing.T) {
 
 func TestSumoAggregateStopsWhenRecordPageLimitIsReached(t *testing.T) {
 	server, recordCalls, deleteCalls := newAggregateRecordsTestServer(t, 2,
-		`[{"map":{"cluster_id":"uuid-a","cli_token_issuances":"1"}}]`)
+		`[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}}]`)
 	stdout, stderr, err := runSumoAggregate(t, server, map[string]string{
 		"SUMO_RECORDS_PAGE_SIZE": "1", "TEST_SUMO_MAX_RECORD_PAGES": "1",
 	})
@@ -334,7 +317,7 @@ func TestSumoAggregateStopsWhenRecordPageLimitIsReached(t *testing.T) {
 
 func TestSumoAggregateStopsWhenRecordsRequestFails(t *testing.T) {
 	server, recordCalls, deleteCalls := newAggregateRecordsTestServer(t, 1,
-		`[{"map":{"cluster_id":"uuid-a","cli_token_issuances":"1"}}]`)
+		`[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}}]`)
 	stdout, _, err := runSumoAggregate(t, server, map[string]string{
 		"TEST_SUMO_CURL_EXIT_ALWAYS": "7", "TEST_SUMO_CURL_FAIL_URL": "/records",
 	})
@@ -357,7 +340,7 @@ func TestSumoAggregateRejectsFailedOrIncompletePageExtraction(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server, _, deleteCalls := newAggregateRecordsTestServer(t, 2,
-				`[{"map":{"cluster_id":"uuid-a","cli_token_issuances":"1"}},{"map":{"cluster_id":"uuid-b","cli_token_issuances":"2"}}]`)
+				`[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}},{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"2"}}]`)
 			stdout, stderr, err := runSumoAggregate(t, server, map[string]string{
 				"TEST_SUMO_JQ_FAILURE": test.jqFailure,
 			})
@@ -369,29 +352,57 @@ func TestSumoAggregateRejectsFailedOrIncompletePageExtraction(t *testing.T) {
 	}
 }
 
-func TestSumoAggregatePreservesTrailingNewlinesInClusterIdentifiers(t *testing.T) {
-	server, _, deleteCalls := newAggregateRecordsTestServer(t, 2,
-		`[{"map":{"cluster_id":"uuid-a","cli_token_issuances":"1"}},{"map":{"cluster_id":"uuid-a\n","cli_token_issuances":"2"}}]`)
-	stdout, stderr, err := runSumoAggregate(t, server, nil)
-	require.NoError(t, err, "%s", stderr)
-	require.Empty(t, stderr)
-	lines := bytes.Split(bytes.TrimSpace(stdout), []byte("\n"))
-	require.Len(t, lines, 2)
-	for i, want := range []string{"uuid-a", "uuid-a\n"} {
-		var record struct {
-			ClusterID string      `json:"cluster_id"`
-			Count     json.Number `json:"count"`
-		}
-		require.NoError(t, json.Unmarshal(lines[i], &record))
-		require.Equal(t, want, record.ClusterID)
-		require.Equal(t, fmt.Sprint(i+1), record.Count.String())
+func TestSumoAggregateRejectsForeignClusterIdentifiers(t *testing.T) {
+	for _, clusterID := range []string{
+		"22222222-2222-4222-8222-222222222222",
+		localClusterID + "\n",
+	} {
+		t.Run(clusterID, func(t *testing.T) {
+			server, _, deleteCalls := newAggregateRecordsTestServer(t, 1,
+				fmt.Sprintf(`[{"map":{"cluster_id":%q,"cli_token_issuances":"2"}}]`, clusterID))
+			stdout, stderr, err := runSumoAggregate(t, server, nil)
+			require.Error(t, err)
+			require.Empty(t, stdout)
+			require.Contains(t, string(stderr), "unexpected cluster ID")
+			require.NotContains(t, string(stderr), clusterID)
+			require.EqualValues(t, 1, deleteCalls.Load())
+		})
 	}
-	require.EqualValues(t, 1, deleteCalls.Load())
+}
+
+func TestSumoAggregateWithholdsLocalRecordWhenLaterPageHasForeignCluster(t *testing.T) {
+	var pages, deletes atomic.Int32
+	server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost:
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"id":"job"}`))
+		case strings.HasSuffix(r.URL.Path, "/records"):
+			clusterID := localClusterID
+			if pages.Add(1) == 2 {
+				clusterID = "22222222-2222-4222-8222-222222222222"
+			}
+			_, _ = fmt.Fprintf(w, `{"records":[{"map":{"cluster_id":%q,"cli_token_issuances":"1"}}]}`, clusterID)
+		case r.Method == http.MethodGet:
+			_, _ = w.Write([]byte(`{"state":"DONE GATHERING RESULTS","recordCount":2}`))
+		case r.Method == http.MethodDelete:
+			deletes.Add(1)
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Errorf("unexpected method: %s", r.Method)
+		}
+	}))
+	stdout, stderr, err := runSumoAggregate(t, server, map[string]string{"SUMO_RECORDS_PAGE_SIZE": "1"})
+	require.Error(t, err)
+	require.Empty(t, stdout)
+	require.Contains(t, string(stderr), "unexpected cluster ID")
+	require.EqualValues(t, 2, pages.Load())
+	require.EqualValues(t, 1, deletes.Load())
 }
 
 func TestSumoAggregateWithholdsOutputWhenOutputWriteFails(t *testing.T) {
-	server, _, deleteCalls := newAggregateRecordsTestServer(t, 2,
-		`[{"map":{"cluster_id":"uuid-a","cli_token_issuances":"1"}},{"map":{"cluster_id":"uuid-b","cli_token_issuances":"2"}}]`)
+	server, _, deleteCalls := newAggregateRecordsTestServer(t, 1,
+		`[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}}]`)
 	stdout, stderr, err := runSumoAggregate(t, server, map[string]string{
 		"TEST_SUMO_FAIL_OUTPUT_WRITE": "true",
 	})
@@ -415,7 +426,7 @@ func TestSumoAggregateWithholdsOutputWhenProcessingFails(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server, _, deleteCalls := newAggregateRecordsTestServer(t, 1,
-				`[{"map":{"cluster_id":"uuid-a","cli_token_issuances":"1"}}]`)
+				`[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"1"}}]`)
 			stdout, stderr, err := runSumoAggregate(t, server, map[string]string{
 				"TEST_SUMO_JQ_FAILURE": test.jqFailure,
 			})

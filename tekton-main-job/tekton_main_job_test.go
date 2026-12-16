@@ -16,6 +16,7 @@ import (
 )
 
 const mainJobScript = "../scripts/tekton-main-job.sh"
+const sumoMainJobScript = "../scripts/sumo-main-job.sh"
 
 // telemetryToggleVars must not leak from the host into script tests. A
 // developer or CI worker may have FETCH_*=false or EMIT_HEARTBEAT=false set.
@@ -62,31 +63,51 @@ func withKwokCluster(t *testing.T, fn func(t *testing.T)) {
 	})
 }
 
-// linkMainJob creates a symlink to tekton-main-job.sh inside dir so that $0
-// resolves to the symlink path (SELFDIR = dir, finding the stubs), while kcov
-// can still resolve the real source inode for coverage tracking.
-func linkMainJob(t *testing.T, dir string) string {
+// linkJob creates a symlink to a job entrypoint inside dir so that $0 resolves
+// to the symlink path (SELFDIR = dir, finding the stubs), while kcov can still
+// resolve the real source inode for coverage tracking.
+func linkJob(t *testing.T, dir, source, name string) string {
 	t.Helper()
-	src, err := filepath.Abs(mainJobScript)
+	src, err := filepath.Abs(source)
 	require.NoError(t, err)
-	dst := filepath.Join(dir, "tekton-main-job.sh")
+	dst := filepath.Join(dir, name)
 	require.NoError(t, os.Symlink(src, dst))
 	return dst
 }
 
-// runMainJobWithEnv executes tekton-main-job.sh with the given environment.
+func linkMainJob(t *testing.T, dir string) string {
+	t.Helper()
+	return linkJob(t, dir, mainJobScript, "tekton-main-job.sh")
+}
+
+func linkSumoMainJob(t *testing.T, dir string) string {
+	t.Helper()
+	return linkJob(t, dir, sumoMainJobScript, "sumo-main-job.sh")
+}
+
+// runMainJobWithEnv executes a job entrypoint with the given environment.
 // When KCOV_OUTPUT_DIR is set and kcov is installed, the script is run under
 // kcov using scriptPath (the symlink) so that $0 resolves to the temp dir
 // (SELFDIR = temp dir, finding the stubs) while --include-path points to the
 // real scripts directory for coverage attribution.
-func runMainJobWithEnv(t *testing.T, scriptPath string, env []string) (stdout, stderr string, exitCode int) {
+func runMainJobWithEnv(t *testing.T, scriptPath string, env []string, args ...string) (stdout, stderr string, exitCode int) {
+	t.Helper()
+	return runScriptWithInputAndEnv(t, scriptPath, env, "", args...)
+}
+
+// runScriptWithInputAndEnv runs a bundled script with controlled stdin and
+// environment, collecting kcov coverage when the shell-coverage workflow is on.
+func runScriptWithInputAndEnv(t *testing.T, scriptPath string, env []string, input string, args ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
 	var cmd *exec.Cmd
 	if kcovDir := strings.TrimSpace(os.Getenv(testfixture.EnvKcovOutputDir)); kcovDir != "" {
 		if _, err := exec.LookPath("kcov"); err == nil {
-			absScript, err := filepath.Abs(mainJobScript)
+			absScript, err := filepath.EvalSymlinks(scriptPath)
+			require.NoError(t, err, "resolve absolute path of main job script for kcov")
+			absScript, err = filepath.Abs(absScript)
 			require.NoError(t, err, "resolve absolute path of main job script for kcov")
 			cmd = exec.Command("kcov",
+				"--bash-method=DEBUG",
 				"--include-path="+filepath.Dir(absScript),
 				kcovDir,
 				scriptPath,
@@ -98,6 +119,8 @@ func runMainJobWithEnv(t *testing.T, scriptPath string, env []string) (stdout, s
 		cmd = exec.Command("bash", scriptPath)
 		cmd.Env = env
 	}
+	cmd.Args = append(cmd.Args, args...)
+	cmd.Stdin = strings.NewReader(input)
 	var outBuf, errBuf strings.Builder
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -142,6 +165,11 @@ func TestSourcedStartupHelperCannotReadSegmentWriteKey(t *testing.T) {
 
 	toggleSource, err := filepath.Abs("../scripts/lib/toggle.sh")
 	require.NoError(t, err)
+	sinkSource, err := filepath.Abs("../scripts/lib/segment-sink.sh")
+	require.NoError(t, err)
+	sink, err := os.ReadFile(sinkSource)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(libDir, "segment-sink.sh"), sink, 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(libDir, "toggle.sh"), []byte(`#!/bin/bash
 if [[ -n "${SEGMENT_WRITE_KEY:-}" || -n "${segment_write_key:-}" ]]; then
   printf present > "$`+probeFileEnv+`"
@@ -551,9 +579,9 @@ func runTestNoSegmentWriteKey(t *testing.T) {
 
 	script := linkMainJob(t, dir)
 
-	// Drop any inherited key so the no-key branch is exercised deterministically.
+	// Drop inherited credentials so the no-auth branch is deterministic.
 	env := environWithoutTelemetryToggles(
-		[]string{"SEGMENT_WRITE_KEY", "SEGMENT_BATCH_API"},
+		[]string{"SEGMENT_WRITE_KEY", "SEGMENT_BATCH_API", "CURL_NETRC"},
 		"SEGMENT_BATCH_API=https://example.com/v1/batch",
 	)
 	stdout, stderr, exitCode := runMainJobWithEnv(t, script, env)

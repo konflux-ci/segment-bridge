@@ -119,73 +119,60 @@ CLI). If you previously set `TEKTON_RESULTS_API_ADDR` to a gRPC endpoint
 
 See the [`Dockerfile`](Dockerfile) header for additional usage examples.
 
-### Standalone Sumo CLI login count extraction
+### Sumo CLI login counts
 
-[`fetch-sumo-cli-login-counts.sh`](scripts/fetch-sumo-cli-login-counts.sh) is a
-standalone utility. It is not installed in the production image, called by
-`tekton-main-job.sh`, or scheduled by a deployment. It queries the Sumo Logic
-v2 Search Job Management API and prints one NDJSON record for each cluster
-returned by the aggregate query:
+Run a separate Sumo job on each production and staging cluster. Each job sends
+only its own cluster's CLI OAuth token issuance count for the last four hours to
+Segment, using the existing batching and upload scripts. The query counts
+successful browser-based OpenShift CLI token issuances with a loopback callback,
+deduplicated by audit ID; it does not count all logins or unique users.
 
-```json
-{"cluster_id":"<cluster UUID>","window_start":"2026-11-25T10:00:00Z","window_end":"2026-11-25T14:00:00Z","count":12}
-```
-
-The `count` is successful browser-based CLI OAuth token issuance events, not
-unique users or proof that a terminal login completed. The query in
-[`sumo-cli-login-counts.query`](scripts/sumo-cli-login-counts.query) filters
-the audit records and deduplicates inside Sumo by `(cluster_id, audit_id)`.
-Only aggregate `/records` pages are retrieved; the utility never requests
-`/messages`. It emits only returned cluster rows and does not fill missing
-clusters with zeroes.
-
-The public API URL is fixed in the script as the `SUMO_API_BASE` constant,
-`https://api.sumologic.com/api`. It is not an environment setting or a secret
-and does not belong in Vault. This endpoint has not been authenticated against
-this account; confirm it matches the account's region before deployment.
-The credentials must have access to the
-`rh_rhtap_production_audit` index and the access key must include the **Run Log
-Search** scope. Keep the dedicated Sumo credentials in **Vault**. For a deployed
-job, use the existing Vault-to-operator secret management flow to inject
-`SUMO_ACCESS_ID` and `SUMO_ACCESS_KEY` into the container environment. Do not
-commit credential values or copy them into workflow files, container images,
-or plain-text manifests, and do not reuse Segment credentials. The fetcher
-consumes the injected variables; it does not retrieve secrets from Vault or
-the Kubernetes API and requires no additional Kubernetes RBAC. The deployment
-and Vault/operator wiring are not included in this standalone utility.
-
-The fetcher disables shell tracing before handling credentials or responses.
-It writes a temporary owner-only curl config to keep credentials out of command
-arguments and removes that file on exit. It requests `requiresRawMessages:
-"false"` as specified by the [v2 API schema](https://api.sumologic.com/docs/sumologic-api.yaml).
-API response bodies, including errors and metadata, are processed in memory
-without being written to files or logs. Record maps must contain exactly
-`cluster_id` and `cli_token_issuances`; unexpected fields cause the run to fail.
-Only validated cluster counts and window boundaries are buffered in temporary
-files. The Sumo search is deleted on success and on handled failures, and no
-NDJSON is emitted unless both extraction and deletion succeed.
-
-Every invocation queries the trailing four UTC hours, ending at the time the
-fetcher starts. This window is fixed and has no environment or command-line
-overrides. The output includes the calculated `window_start` and `window_end`.
-For local validation before configuring Vault, run from the repository root on
-Linux with Bash 4+, GNU coreutils, `curl`, and `jq`. Provide `SUMO_ACCESS_ID`
-and `SUMO_ACCESS_KEY` through your shell environment. Invoke the real script
-path below; symlink entrypoints are not supported:
+Provide `SUMO_ACCESS_ID`, `SUMO_ACCESS_KEY`, and Segment credentials
+(`SEGMENT_WRITE_KEY` or a mounted `CURL_NETRC`), then set the local cluster UUID
+and the environment's audit index:
 
 ```bash
-scripts/fetch-sumo-cli-login-counts.sh
+export CLUSTER_ID="$(kubectl get clusterversion version -o jsonpath='{.spec.clusterID}')"
+export SUMO_AUDIT_INDEX=rh_rhtap_stage_audit
+scripts/sumo-main-job.sh
 ```
 
-Runs less than four hours apart have overlapping windows, so their counts
-must not be summed as independent intervals. HTTPS requests reject redirects
-and have bounded timeouts and retries. Credentials, response bodies, and raw
-audit records are never logged.
+[`config/sumo-cronjob.yaml`](config/sumo-cronjob.yaml) documents the separate
+CronJob's runtime contract. `CLUSTER_ID` and `SUMO_AUDIT_INDEX` are required.
+There is no default cluster ID or index. `CLUSTER_ID` must match the audit field
+`openshift.cluster_id`: use `ClusterVersion.spec.clusterID`, not its metadata UID,
+a cluster name, or a hash. Sumo uses that same raw `CLUSTER_ID` for its event
+hashes, matching the Tekton flow when it resolves the same cluster ID from
+Konflux public info. The raw ID is not sent to Segment. The fetcher rejects
+results for other clusters and duplicate aggregate rows. No matches produce no
+event.
 
-Fleet coverage remains unverified: Fedora, common production clusters, and
-staging still need assessment. No live API validation was performed for this
-utility, and no user identifiers, addresses, tokens, token hashes, or user
-hashes are retained.
+With a Konflux operator release that supports per-cluster Sumo, set
+`telemetry.spec.sumo.enabled: true` on each target cluster and configure
+`telemetry.spec.sumo.auditIndex` as `rh_rhtap_stage_audit` for staging or
+`rh_rhtap_production_audit` for production. The operator supplies `CLUSTER_ID`
+and `SUMO_AUDIT_INDEX`, so the Sumo Pod needs no Kubernetes API token. On
+OpenShift, the current Konflux operator uses `ClusterVersion.spec.clusterID` for
+Sumo and publishes it as `konflux-public-info` `clusterId` for the hourly Tekton
+job. The operator uses the bundled Segment Bridge image for both jobs; the
+existing hourly job remains unchanged. Sumo runs every four hours UTC. Sync
+these Secrets from Vault into each cluster's `segment-bridge` namespace:
+
+- `segment-bridge-sumo-config`: `SUMO_ACCESS_ID` and `SUMO_ACCESS_KEY`.
+- `segment-write-key`: `SEGMENT_WRITE_KEY`.
+
+Keep Sumo credentials in dedicated Vault entries under the `stonesoup` mount:
+`staging/service-enhancement/sumo-credentials` and
+`production/service-enhancement/sumo-credentials`. ExternalSecrets map these
+entries to `segment-bridge-sumo-config`; Segment write-key entries stay separate.
+
+Publish an image containing the Sumo entrypoint and promote it through the
+operator's normal image update process before enabling collection. For manual
+staging validation, set `telemetry.spec.sumo.suspend: true`, select the staging
+audit index, and use a Segment test source. Suspend and drain any old all-cluster
+collectors before enabling per-cluster schedules. Each run uses a trailing
+four-hour window ending at its actual startup time; overlapping runs must not be
+summed as independent intervals.
 
 ## Environment variables
 
@@ -207,14 +194,16 @@ hashes are retained.
 | `COMPONENT_RECENT_HOURS` | `4` | `fetch-component-records.sh` | Only emit AppStudio Components created within this many hours |
 | `APPLICATION_RECENT_HOURS` | `4` | `fetch-application-records.sh` | Only emit AppStudio Applications created or updated within this many hours |
 | `RELEASE_RECENT_HOURS` | `4` | `fetch-release-records.sh` | Only emit AppStudio Releases created within this many hours |
-| `CLUSTER_ID` | `anonymous` | `get-konflux-public-info.sh`, `tekton-to-segment.sh` | Salt for anonymized hashes; auto-resolved from cluster when unset (see `get-konflux-public-info.sh`) |
+| `CLUSTER_ID` | `anonymous` for Tekton; required for Sumo | `get-konflux-public-info.sh`, `tekton-to-segment.sh`, Sumo fetcher and transform | Tekton hashing salt; in Sumo, the local OpenShift `ClusterVersion.spec.clusterID` used for audit filtering and event hashes. Never sent raw. |
+| `SUMO_AUDIT_INDEX` | *(required)* | `sumo-main-job.sh` and Sumo fetcher | Explicit environment index: `rh_rhtap_stage_audit` for staging or `rh_rhtap_production_audit` for production. No default. |
 | `KONFLUX_VERSION` | *(auto)* | `tekton-to-segment.sh` | Optional Konflux version property on Segment events |
 | `KUBERNETES_VERSION` | *(auto)* | `tekton-to-segment.sh` | Optional Kubernetes version property on Segment events |
-| `SEGMENT_WRITE_KEY` | *(none)* | `tekton-main-job.sh` | Segment write key; when set, a temporary `.netrc` is generated for upload |
-| `SEGMENT_BATCH_API` | `https://api.segment.io/v1/batch` | `segment-uploader.sh`, `tekton-main-job.sh` | Segment batch API URL (direct or proxy) |
-| `CURL_NETRC` | `$HOME/.netrc` | `segment-uploader.sh` | Netrc file for HTTP Basic auth (overridden when `SEGMENT_WRITE_KEY` is set) |
-| `SUMO_ACCESS_ID` | *(required)* | standalone Sumo fetcher | Dedicated Sumo access ID stored in Vault and injected via the operator; never use Segment credentials |
-| `SUMO_ACCESS_KEY` | *(required)* | standalone Sumo fetcher | Dedicated Sumo access key stored in Vault and injected via the operator; never use Segment credentials |
+| `SEGMENT_WRITE_KEY` | *(none)* | both job entrypoints | Segment write key; when set, a temporary `.netrc` is generated for upload |
+| `SEGMENT_BATCH_API` | `https://api.segment.io/v1/batch` | `segment-uploader.sh`, both job entrypoints | Segment batch API URL (direct or proxy) |
+| `CURL_NETRC` | *(unset; standalone uploader defaults to `$HOME/.netrc`)* | `segment-uploader.sh`, `segment-sink.sh` (both job entrypoints) | Netrc file for HTTP Basic auth. Job entrypoints use a supplied file unless `SEGMENT_WRITE_KEY` is set, in which case the shared sink creates a private temporary netrc. |
+| `SUMO_ACCESS_ID` | *(required)* | `sumo-main-job.sh` / standalone Sumo fetcher | Dedicated Sumo access ID synced from Vault by External Secrets and injected into the standalone CronJob |
+| `SUMO_ACCESS_KEY` | *(required)* | `sumo-main-job.sh` / standalone Sumo fetcher | Dedicated Sumo access key synced from Vault by External Secrets and injected into the standalone CronJob |
+| `SUMO_AUTH_CONFIG_FILE` | *(empty)* | Sumo fetcher | Private curl auth file supplied by `sumo-main-job.sh` instead of raw credentials; the caller owns cleanup |
 | `SUMO_CA_CERT_PATH` | *(empty)* | standalone Sumo fetcher | Optional CA bundle for the Sumo HTTPS endpoint |
 | `SUMO_SEARCH_TIMEOUT_SECONDS` | `3600` | standalone Sumo fetcher | Overall search timeout in seconds (maximum `86400`) |
 | `SUMO_RECORDS_PAGE_SIZE` | `10000` | standalone Sumo fetcher | Aggregate records per page (maximum `10000`) |

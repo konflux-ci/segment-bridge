@@ -17,8 +17,8 @@ description: >-
 `track` events. Each input line becomes one output event.
 
 The jq transform logic lives in **standalone `.jq` files** under
-`scripts/jq/`, loaded by `tekton-to-segment.sh` via `jq -f`. Each file
-handles a distinct record type:
+`scripts/jq/`, loaded by the relevant converter via `jq -f`. Each file
+handles a distinct record type or prefilter:
 
 | File | Event type |
 |---|---|
@@ -29,11 +29,13 @@ handles a distinct record type:
 | `scripts/jq/transform-application.jq` | Application Created |
 | `scripts/jq/transform-release.jq` | Release Created, Release Released |
 | `scripts/jq/heartbeat.jq` | Segment Bridge Heartbeat |
+| `scripts/jq/transform-sumo.jq` | CLI Token Issuances |
 | `scripts/jq/filter-pipelineruns.jq` | Pre-filter: keep only PipelineRuns |
 
 Canonical files:
 
-- **Orchestration script:** `scripts/tekton-to-segment.sh`
+- **Orchestration scripts:** `scripts/tekton-to-segment.sh` and
+  `scripts/sumo-to-segment.sh`
 - **jq transform files:** `scripts/jq/`
 - **Sample input:** `tekton-to-segment/sample/input.json`
 - **Expected output:** `tekton-to-segment/sample/expected.json`

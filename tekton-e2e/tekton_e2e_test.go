@@ -206,12 +206,11 @@ func (e *testEnv) runPipeline(envVars map[string]string) ([]webfixture.RequestTr
 	var pipelineErr error
 
 	requests := webfixture.TraceRequestsFrom(func(url string, _ *http.Client) {
-		envWithSegment := make(map[string]string)
+		envWithSegment := map[string]string{"CURL_NETRC": e.netrcFile}
 		for k, v := range envVars {
 			envWithSegment[k] = v
 		}
 		envWithSegment["SEGMENT_BATCH_API"] = url + "/v1/batch"
-		envWithSegment["CURL_NETRC"] = e.netrcFile
 
 		cmd, err := e.buildPipelineCommand(envWithSegment)
 		if err != nil {
@@ -631,12 +630,11 @@ func (e *testEnv) runPipelineWithOutput(envVars map[string]string) ([]webfixture
 	var pipelineErr error
 	var pipelineOutput string
 	requests := webfixture.TraceRequestsFrom(func(url string, _ *http.Client) {
-		envWithSegment := make(map[string]string)
+		envWithSegment := map[string]string{"CURL_NETRC": e.netrcFile}
 		for k, v := range envVars {
 			envWithSegment[k] = v
 		}
 		envWithSegment["SEGMENT_BATCH_API"] = url + "/v1/batch"
-		envWithSegment["CURL_NETRC"] = e.netrcFile
 		cmd, err := e.buildPipelineCommand(envWithSegment)
 		if err != nil {
 			pipelineErr = err
@@ -740,7 +738,7 @@ func TestTektonPipelineE2EDatasourceKPIs(t *testing.T) {
 }
 
 // TestTektonPipelineE2ENoUploadMode verifies the pipeline exits cleanly and
-// logs a diagnostic when SEGMENT_WRITE_KEY is not set.
+// sends no requests when neither Segment credential option is configured.
 func TestTektonPipelineE2ENoUploadMode(t *testing.T) {
 	requireTools(t)
 	env := setupTestEnv(t)
@@ -751,14 +749,40 @@ func TestTektonPipelineE2ENoUploadMode(t *testing.T) {
 	require.NoError(t, err)
 	env.setMockResponse(response)
 
-	// SEGMENT_WRITE_KEY intentionally absent; SEGMENT_BATCH_API is provided by
-	// runPipelineWithOutput but the script will exit before calling it.
-	_, output, err := env.runPipelineWithOutput(map[string]string{
+	// Clear both credential options, including the helper's default netrc.
+	requests, output, err := env.runPipelineWithOutput(map[string]string{
 		"TEKTON_RESULTS_TOKEN": "fake-token",
 		"CLUSTER_ID":           "cluster-no-upload",
+		"SEGMENT_WRITE_KEY":    "",
+		"CURL_NETRC":           "",
 	})
 	require.NoError(t, err, "no-upload mode should succeed:\n%s", output)
 	assert.Contains(t, output, "No SEGMENT_WRITE_KEY configured")
+	assert.Empty(t, requests, "no-upload mode must not call Segment")
+}
+
+// TestTektonPipelineE2EMountedNetrc verifies a supplied netrc enables uploads
+// without a Segment write key in the environment.
+func TestTektonPipelineE2EMountedNetrc(t *testing.T) {
+	requireTools(t)
+	env := setupTestEnv(t)
+	env.createDefaultNetrc()
+	env.configureMockOC(mockOCConfig{})
+
+	response, err := CreateTektonResultsResponse([]TektonResultsRecord{})
+	require.NoError(t, err)
+	env.setMockResponse(response)
+
+	requests, output, err := env.runPipelineWithOutput(map[string]string{
+		"TEKTON_RESULTS_TOKEN": "fake-token",
+		"CLUSTER_ID":           "cluster-mounted-netrc",
+		"SEGMENT_WRITE_KEY":    "",
+	})
+	require.NoError(t, err, "mounted-netrc upload should succeed:\n%s", output)
+
+	events := collectEvents(t, requests)
+	require.Len(t, events, 1)
+	testfixture.AssertSegmentHeartbeat(t, events, "cluster-mounted-netrc", "test", "test")
 }
 
 // TestTektonPipelineE2EClusterIdentityFallback verifies that the pipeline

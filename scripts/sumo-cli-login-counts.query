@@ -1,7 +1,9 @@
 // Count successful OpenShift CLI token creations using loopback callbacks.
-// Deduplicate by cluster and audit ID before counting per cluster.
-_index="rh_rhtap_production_audit" "oauthaccesstokens"
+// The fetcher substitutes the validated local cluster ID and audit index.
+// Deduplicate by cluster and audit ID before counting for this cluster.
+_index="__SUMO_AUDIT_INDEX__" "oauthaccesstokens"
 | json "openshift.cluster_id", "auditID" as cluster_id, audit_id
+| where cluster_id = "__CLUSTER_ID__"
 | json "log_source", "requestURI" as source_kind, request_uri
 | json "objectRef.apiGroup", "objectRef.resource" as api_group, resource
 | json "verb", "stage", "responseStatus.code" as action, audit_stage, status_code

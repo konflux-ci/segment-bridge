@@ -6,7 +6,8 @@
 #   When both oc and kubectl exist, kubectl is preferred (kwok tests). Set KUBECTL to override.
 #
 #   CLUSTER_ID priority (first match wins, skipped when already set externally):
-#     1. clusterId field in konflux-public-info ConfigMap (operator-provided, e.g. OpenShift ClusterVersion UID)
+#     1. clusterId field in konflux-public-info ConfigMap; on OpenShift, the
+#        Konflux operator currently publishes ClusterVersion.spec.clusterID.
 #     2. kube-system namespace UID (vanilla K8s fallback)
 #
 set -o pipefail -o errexit -o nounset

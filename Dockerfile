@@ -68,16 +68,22 @@ COPY --chown=root:root --chmod=755 \
     scripts/fetch-component-records.sh \
     scripts/fetch-application-records.sh \
     scripts/fetch-release-records.sh \
+    scripts/fetch-sumo-cli-login-counts.sh \
     scripts/get-konflux-public-info.sh \
     scripts/tekton-to-segment.sh \
+    scripts/sumo-to-segment.sh \
     scripts/segment-uploader.sh \
     scripts/segment-mass-uploader.sh \
     scripts/mk-segment-batch-payload.sh \
     scripts/tekton-main-job.sh \
+    scripts/sumo-main-job.sh \
     /usr/local/bin/
 
 COPY --chown=root:root --chmod=644 scripts/jq/ /usr/local/bin/jq/
 COPY --chown=root:root --chmod=644 scripts/lib/toggle.sh /usr/local/bin/lib/toggle.sh
+COPY --chown=root:root --chmod=644 scripts/lib/segment-sink.sh /usr/local/bin/lib/segment-sink.sh
+COPY --chown=root:root --chmod=644 scripts/lib/sumo-*.sh /usr/local/bin/lib/
+COPY --chown=root:root --chmod=644 scripts/sumo-cli-login-counts.query /usr/local/bin/
 
 COPY --chown=root:root --chmod=644 LICENSE /licenses/LICENSE
 
@@ -87,10 +93,11 @@ ENV TEKTON_LIMIT="100"
 # TEKTON_RESULTS_CA_PATH — optional PEM CA for Results HTTPS; empty uses image trust store.
 # TEKTON_RESULTS_INSECURE — default false; true skips Results TLS verify (emergency only).
 
-# CLUSTER_ID is not set in the image: get-konflux-public-info.sh reads kube-system's
-# metadata.uid when CLUSTER_ID is unset, then exports it for the pipeline. Set
-# CLUSTER_ID in the workload only if you need to override (e.g. non-Kubernetes).
-# tekton-to-segment.sh uses CLUSTER_ID="${CLUSTER_ID:-anonymous}" if still unset.
+# CLUSTER_ID is not set in the image. The Tekton pipeline resolves it through
+# get-konflux-public-info.sh (public-info clusterId, then kube-system UID).
+# The separate Sumo job requires the deployment to supply local OpenShift
+# CLUSTER_ID for audit filtering and event hashing, plus SUMO_AUDIT_INDEX; it
+# does not query Kubernetes.
 
 # Segment configuration
 # URL can point to Segment directly or to a proxy endpoint
@@ -102,7 +109,7 @@ ENV SEGMENT_RETRIES="3"
 #   2. Via proxy: .netrc contains "machine <proxy-host>"
 #
 # Two options to provide credentials:
-#   Option 1: Set SEGMENT_WRITE_KEY - tekton-main-job.sh will generate a temp
+#   Option 1: Set SEGMENT_WRITE_KEY - either job entrypoint generates a temp
 #             .netrc file from it automatically.
 # ENV SEGMENT_WRITE_KEY=""
 #   Option 2: Mount a .netrc file and set CURL_NETRC path directly.

@@ -2,17 +2,20 @@
 # Fetch aggregate successful browser-based CLI OAuth token issuance counts from
 # Sumo Logic. The exact audited predicate and in-Sumo auditID deduplication live
 # in sumo-cli-login-counts.query. Only normalized aggregate NDJSON is written to
-# stdout. This is a standalone utility, not part of tekton-main-job.sh.
+# stdout. Also used by the separate sumo-main-job.sh pipeline.
 #
 # Flow: use the last four UTC hours, start a Sumo search, wait until it finishes,
-# read the per-cluster counts, delete the search, then print NDJSON.
+# read the local cluster's count, delete the search, then print NDJSON.
 #
 # Usage:
 #   fetch-sumo-cli-login-counts.sh
 #
 # Environment:
-#   SUMO_ACCESS_ID              Sumo access ID (required; injected from Vault via the operator)
-#   SUMO_ACCESS_KEY             Sumo access key (required; injected from Vault via the operator)
+#   CLUSTER_ID                  Local OpenShift ClusterVersion spec.clusterID (required)
+#   SUMO_AUDIT_INDEX            Sumo audit index for this environment (required)
+#   SUMO_ACCESS_ID              Sumo access ID (required unless SUMO_AUTH_CONFIG_FILE is set)
+#   SUMO_ACCESS_KEY             Sumo access key (required unless SUMO_AUTH_CONFIG_FILE is set)
+#   SUMO_AUTH_CONFIG_FILE       Private curl auth file; the caller owns its cleanup
 #   SUMO_CA_CERT_PATH           Optional CA bundle for the Sumo HTTPS endpoint
 #   SUMO_SEARCH_TIMEOUT_SECONDS Overall search timeout in seconds (default 3600, max 86400)
 #   SUMO_RECORDS_PAGE_SIZE      Aggregate records per page (default 10000, max 10000)
@@ -20,6 +23,9 @@
 # Disable tracing before expanding credentials or reading API responses, even
 # when invoked with bash -x or inherited SHELLOPTS from a traced parent job.
 set +o xtrace +o verbose
+set +a
+# Standalone invocations must also keep raw credentials out of child processes.
+export -n SUMO_ACCESS_ID SUMO_ACCESS_KEY
 set -o pipefail -o errexit -o nounset
 # Credential and aggregate files should be readable only by this user.
 umask 077
@@ -40,9 +46,12 @@ readonly SUMO_API_BASE="https://api.sumologic.com/api"
 
 SUMO_ACCESS_ID="${SUMO_ACCESS_ID:-}"
 SUMO_ACCESS_KEY="${SUMO_ACCESS_KEY:-}"
+SUMO_AUTH_CONFIG_FILE="${SUMO_AUTH_CONFIG_FILE:-}"
 SUMO_CA_CERT_PATH="${SUMO_CA_CERT_PATH:-}"
 SUMO_SEARCH_TIMEOUT_SECONDS="${SUMO_SEARCH_TIMEOUT_SECONDS:-3600}"
 SUMO_RECORDS_PAGE_SIZE="${SUMO_RECORDS_PAGE_SIZE:-10000}"
+CLUSTER_ID="${CLUSTER_ID:-}"
+SUMO_AUDIT_INDEX="${SUMO_AUDIT_INDEX:-}"
 
 # Fixed limits. Every run covers the last four hours.
 readonly POLL_INTERVAL_SECONDS=25
@@ -61,9 +70,11 @@ usage() {
   cat <<'USAGE'
 Usage: fetch-sumo-cli-login-counts.sh
 
-Fetch normalized per-cluster CLI OAuth token issuance counts for the trailing
-four UTC hours, ending at startup. Set SUMO_ACCESS_ID and SUMO_ACCESS_KEY to
-dedicated Sumo credentials; do not reuse Segment credentials.
+Fetch normalized CLI OAuth token issuance counts for CLUSTER_ID over the trailing
+four UTC hours, ending at startup. Set SUMO_AUDIT_INDEX for this environment and
+SUMO_ACCESS_ID and SUMO_ACCESS_KEY to dedicated Sumo credentials, or supply a
+private SUMO_AUTH_CONFIG_FILE. CLUSTER_ID must be the local OpenShift cluster UUID.
+Do not reuse Segment credentials.
 USAGE
 }
 
@@ -103,13 +114,23 @@ START_EPOCH=$((END_EPOCH - WINDOW_SECONDS))
 START=$(date -u -d "@$START_EPOCH" +'%Y-%m-%dT%H:%M:%SZ') || fail "could not format the UTC window start"
 END=$(date -u -d "@$END_EPOCH" +'%Y-%m-%dT%H:%M:%SZ') || fail "could not format the UTC window end"
 
+# Validate query parameters before any network call. Restrict both alphabets so
+# literal template substitution cannot introduce Sumo query syntax.
+[[ "$CLUSTER_ID" =~ ^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$ ]] || fail "CLUSTER_ID must be the local OpenShift cluster UUID"
+[[ "$SUMO_AUDIT_INDEX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$ ]] || fail "SUMO_AUDIT_INDEX must be an explicit audit index name (1-128 letters, digits, underscores, or hyphens)"
+
 # Check credentials, limits, and local tools before any network call.
 valid_positive_integer "$SUMO_SEARCH_TIMEOUT_SECONDS" 86400 || fail "SUMO_SEARCH_TIMEOUT_SECONDS must be between 1 and 86400"
 valid_positive_integer "$SUMO_RECORDS_PAGE_SIZE" 10000 || fail "SUMO_RECORDS_PAGE_SIZE must be between 1 and 10000"
-[[ -n "$SUMO_ACCESS_ID" ]] || fail "SUMO_ACCESS_ID is required"
-[[ -n "$SUMO_ACCESS_KEY" ]] || fail "SUMO_ACCESS_KEY is required"
-[[ "$SUMO_ACCESS_ID" != *$'\n'* && "$SUMO_ACCESS_ID" != *$'\r'* ]] || fail "SUMO_ACCESS_ID must not contain line breaks"
-[[ "$SUMO_ACCESS_KEY" != *$'\n'* && "$SUMO_ACCESS_KEY" != *$'\r'* ]] || fail "SUMO_ACCESS_KEY must not contain line breaks"
+if [[ -z "$SUMO_AUTH_CONFIG_FILE" ]]; then
+  [[ -n "$SUMO_ACCESS_ID" ]] || fail "SUMO_ACCESS_ID is required"
+  [[ -n "$SUMO_ACCESS_KEY" ]] || fail "SUMO_ACCESS_KEY is required"
+  [[ "$SUMO_ACCESS_ID" != *$'\n'* && "$SUMO_ACCESS_ID" != *$'\r'* ]] || fail "SUMO_ACCESS_ID must not contain line breaks"
+  [[ "$SUMO_ACCESS_KEY" != *$'\n'* && "$SUMO_ACCESS_KEY" != *$'\r'* ]] || fail "SUMO_ACCESS_KEY must not contain line breaks"
+else
+  unset SUMO_ACCESS_ID SUMO_ACCESS_KEY
+  [[ -f "$SUMO_AUTH_CONFIG_FILE" && -r "$SUMO_AUTH_CONFIG_FILE" && -s "$SUMO_AUTH_CONFIG_FILE" ]] || fail "SUMO_AUTH_CONFIG_FILE must name a readable non-empty file"
+fi
 
 if [[ -n "$SUMO_CA_CERT_PATH" ]]; then
   [[ -f "$SUMO_CA_CERT_PATH" && -r "$SUMO_CA_CERT_PATH" && -s "$SUMO_CA_CERT_PATH" ]] || fail "SUMO_CA_CERT_PATH must name a readable non-empty CA file"
@@ -126,15 +147,19 @@ done
 TMP_DIR=$(mktemp -d "${TMPDIR:-/tmp}/sumo-cli-login.XXXXXX") || fail "could not create a private temporary directory"
 trap 'rm -rf -- "$TMP_DIR"' EXIT
 readonly REQUEST_FILE="$TMP_DIR/request.json"
-readonly AUTH_CONFIG_FILE="$TMP_DIR/curl-auth.conf"
+readonly AUTH_CONFIG_FILE="${SUMO_AUTH_CONFIG_FILE:-$TMP_DIR/curl-auth.conf}"
 readonly AGGREGATE_RECORDS_FILE="$TMP_DIR/records.ndjson"
 readonly OUTPUT_FILE="$TMP_DIR/output.ndjson"
 : > "$AGGREGATE_RECORDS_FILE"
 : > "$OUTPUT_FILE"
 
 # Escape \ and " so the access id and key are safe in curl's config file.
-configure_sumo_auth
+if [[ -z "$SUMO_AUTH_CONFIG_FILE" ]]; then
+  configure_sumo_auth
+fi
 
 QUERY=$(cat "$QUERY_FILE") || fail "could not read the Sumo query asset"
+QUERY="${QUERY//__CLUSTER_ID__/$CLUSTER_ID}"
+QUERY="${QUERY//__SUMO_AUDIT_INDEX__/$SUMO_AUDIT_INDEX}"
 
 fetch_with_cleanup

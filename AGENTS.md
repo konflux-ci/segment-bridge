@@ -21,6 +21,14 @@ The container entrypoint (`scripts/tekton-main-job.sh`, installed to
 3. Map to Segment batch events via jq transforms.
 4. Upload in ~500 KB chunks with deduplication via `messageId`.
 
+Sumo collection runs as a separate CronJob through
+`scripts/sumo-main-job.sh` on each production and staging cluster. Its fetcher
+uses the local OpenShift `CLUSTER_ID` UUID and an explicit `SUMO_AUDIT_INDEX` to
+filter and validate audit rows, then hashes that same `CLUSTER_ID` for Segment
+identity fields, matching Tekton's use of `CLUSTER_ID`. The operator supplies
+`CLUSTER_ID` and `SUMO_AUDIT_INDEX`. The Sumo Pod does not need Kubernetes API
+access. Both entrypoints share the Segment upload setup.
+
 ## Build and test commands
 
 ```bash
@@ -143,10 +151,11 @@ Default branch is `main`; open PRs against `main`.
 | `TEKTON_RESULTS_TOKEN` | SA token file | `fetch-tekton-records.sh` |
 | `TEKTON_RESULTS_CA_PATH` | *(empty)* | `fetch-tekton-records.sh` — optional PEM CA for Results HTTPS only; empty uses image trust store |
 | `TEKTON_RESULTS_INSECURE` | `false` | `fetch-tekton-records.sh` — `true` skips Results TLS verify (logs warning; emergency only) |
-| `SEGMENT_BATCH_API` | `https://api.segment.io/v1/batch` | `segment-uploader.sh` |
+| `SEGMENT_BATCH_API` | `https://api.segment.io/v1/batch` | `segment-uploader.sh`, both job entrypoints |
 | `CURL_NETRC` | `$HOME/.netrc` | `segment-uploader.sh` |
-| `SEGMENT_WRITE_KEY` | *(none)* | `tekton-main-job.sh` — generates `.netrc` |
-| `CLUSTER_ID` | `anonymous` | `tekton-to-segment.sh` — namespace hashing |
+| `SEGMENT_WRITE_KEY` | *(none)* | both job entrypoints — generate `.netrc` |
+| `CLUSTER_ID` | `anonymous` for Tekton; required for Sumo | Tekton flow — cluster hashing; Sumo flow — local OpenShift `ClusterVersion.spec.clusterID` UUID for audit filtering and matching event hashes |
+| `SUMO_AUDIT_INDEX` | *(required)* | Sumo fetcher — `rh_rhtap_stage_audit` for staging or `rh_rhtap_production_audit` for production |
 | `KUBECTL` | auto-detect | All `fetch-*.sh` / `get-konflux-public-info.sh` |
 | `NAMESPACE_RECENT_HOURS` | `4` | `fetch-namespace-records.sh` |
 | `COMPONENT_RECENT_HOURS` | `4` | `fetch-component-records.sh` |

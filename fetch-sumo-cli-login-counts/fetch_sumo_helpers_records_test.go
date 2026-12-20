@@ -23,6 +23,8 @@ import (
 	"github.com/redhat-appstudio/segment-bridge.git/containerfixture"
 )
 
+const localClusterID = "11111111-1111-4111-8111-111111111111"
+
 func newSumoTestServer(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
 	server := httptest.NewUnstartedServer(handler)
@@ -185,9 +187,12 @@ exec "$TEST_SUMO_JQ" "$@"
 	require.NoError(t, os.WriteFile(cert, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0o600))
 
 	for key, value := range map[string]string{
+		"CLUSTER_ID":                  localClusterID,
+		"SUMO_AUDIT_INDEX":            "rh_rhtap_production_audit",
 		"TEST_SUMO_NOW_EPOCH":         "1795615565", // 2026-11-25T14:06:05Z
 		"SUMO_ACCESS_ID":              "test-id",
 		"SUMO_ACCESS_KEY":             "apikey",
+		"SUMO_AUTH_CONFIG_FILE":       "",
 		"SUMO_CA_CERT_PATH":           cert,
 		"SUMO_SEARCH_TIMEOUT_SECONDS": "5",
 	} {

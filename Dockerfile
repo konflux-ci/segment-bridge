@@ -80,6 +80,7 @@ COPY --chown=root:root --chmod=755 \
     /usr/local/bin/
 
 COPY --chown=root:root --chmod=644 scripts/jq/ /usr/local/bin/jq/
+COPY --chown=root:root --chmod=644 scripts/lib/konflux-public-info.sh /usr/local/bin/lib/konflux-public-info.sh
 COPY --chown=root:root --chmod=644 scripts/lib/toggle.sh /usr/local/bin/lib/toggle.sh
 COPY --chown=root:root --chmod=644 scripts/lib/segment-sink.sh /usr/local/bin/lib/segment-sink.sh
 COPY --chown=root:root --chmod=644 scripts/lib/sumo-*.sh /usr/local/bin/lib/
@@ -95,9 +96,10 @@ ENV TEKTON_LIMIT="100"
 
 # CLUSTER_ID is not set in the image. The Tekton pipeline resolves it through
 # get-konflux-public-info.sh (public-info clusterId, then kube-system UID).
-# The separate Sumo job requires the deployment to supply local OpenShift
-# CLUSTER_ID for audit filtering and event hashing, plus SUMO_AUDIT_INDEX; it
-# does not query Kubernetes.
+# Sumo prefers ClusterVersion over public-info, unless CLUSTER_ID is explicit;
+# it never falls back to the namespace UID. Its audit filter and event hash use
+# that OpenShift UUID; hashes match Tekton only when both resolve the same ID.
+# The deployment supplies SUMO_AUDIT_INDEX and credentials.
 
 # Segment configuration
 # URL can point to Segment directly or to a proxy endpoint

@@ -1,0 +1,27 @@
+---
+# Optional: apply only when konflux-info exists and ConfigMap fallback is needed.
+# Keep this grant outside the default overlay so an operator is not required.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: segment-bridge-sumo-public-info
+  namespace: konflux-info
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["konflux-public-info"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: segment-bridge-sumo-public-info
+  namespace: konflux-info
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: segment-bridge-sumo-public-info
+subjects:
+  - kind: ServiceAccount
+    name: segment-bridge-sumo
+    namespace: segment-bridge

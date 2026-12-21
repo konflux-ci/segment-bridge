@@ -8,7 +8,7 @@ set -o pipefail -o errexit -o nounset
 SELFDIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 while IFS= read -r record || [[ -n "$record" ]]; do
   [[ -z "$record" ]] && continue
-  # Hash the same raw CLUSTER_ID that scopes the Sumo query and Tekton events.
+  # Hash the same raw CLUSTER_ID that scopes the Sumo query.
   cluster_id_hash=$(printf '%s' "$CLUSTER_ID" | sha256sum | cut -c1-12)
   jq -c --arg cluster_id_hash "$cluster_id_hash" \
     -f "$SELFDIR/jq/transform-sumo.jq" <<< "$record"

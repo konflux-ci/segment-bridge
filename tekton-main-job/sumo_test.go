@@ -150,6 +150,92 @@ exit "$TEST_SUMO_UPLOAD_STATUS"
 	}
 }
 
+func TestSumoJobResolvesClusterIdentity(t *testing.T) {
+	const clusterID = "11111111-1111-4111-8111-111111111111"
+	for _, tc := range []struct {
+		name, suppliedID, info, openShiftID string
+		wantFailure                         bool
+	}{
+		{name: "public info", info: `{"data":{"info.json":"{\"clusterId\":\"` + clusterID + `\"}"}}`},
+		{name: "OpenShift without operator", openShiftID: clusterID},
+		{name: "OpenShift identity overrides different public info", openShiftID: clusterID,
+			info: `{"data":{"info.json":"{\"clusterId\":\"22222222-2222-4222-8222-222222222222\"}"}}`},
+		{name: "explicit identity", suppliedID: clusterID},
+		{name: "explicit identity overrides discovered identities", suppliedID: clusterID,
+			openShiftID: "22222222-2222-4222-8222-222222222222",
+			info:        `{"data":{"info.json":"{\"clusterId\":\"33333333-3333-4333-8333-333333333333\"}"}}`},
+		{name: "missing identity", wantFailure: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			authDir := t.TempDir()
+			batchFile := filepath.Join(dir, "batch.json")
+			fetchFile := filepath.Join(dir, "fetch-called")
+			clusterFile := filepath.Join(dir, "cluster-called")
+			scriptsDir, err := filepath.Abs("../scripts")
+			require.NoError(t, err)
+			testfixture.WriteKubectlOcStubs(t, dir, `#!/bin/bash
+set -euo pipefail
+if [[ -v SEGMENT_WRITE_KEY || -v SUMO_ACCESS_ID || -v SUMO_ACCESS_KEY ]]; then
+  echo "raw credentials inherited by cluster discovery" >&2
+  exit 93
+fi
+: > "$TEST_SUMO_CLUSTER_CALLED"
+case "$*" in
+  *"configmap konflux-public-info"*)
+    [[ -n "$TEST_SUMO_PUBLIC_INFO" ]] || exit 1
+    printf '%s' "$TEST_SUMO_PUBLIC_INFO" ;;
+  *"clusterversion version"*)
+    [[ -n "$TEST_SUMO_OPENSHIFT_ID" ]] || exit 1
+    printf '%s' "$TEST_SUMO_OPENSHIFT_ID" ;;
+  *) exit 1 ;;
+esac
+`)
+			testfixture.WriteStub(t, dir, "fetch-sumo-cli-login-counts.sh", `#!/bin/bash
+set -euo pipefail
+[[ "$CLUSTER_ID" == 11111111-1111-4111-8111-111111111111 ]]
+[[ "$SUMO_AUDIT_INDEX" == example_audit_index ]]
+[[ -r "$SUMO_AUTH_CONFIG_FILE" ]]
+: > "$TEST_SUMO_FETCH_CALLED"
+printf '%s\n' '{"cluster_id":"11111111-1111-4111-8111-111111111111","window_start":"2026-11-25T10:00:00Z","window_end":"2026-11-25T14:00:00Z","count":7}'
+`)
+			testfixture.WriteStub(t, dir, "split", "#!/bin/bash\nexec segment-uploader.sh\n")
+			testfixture.WriteStub(t, dir, "curl", "#!/bin/bash\ncat > \"$TEST_SUMO_BATCH\"\n")
+			env := environWithoutTelemetryToggles(
+				[]string{"PATH", "CLUSTER_ID", "SEGMENT_WRITE_KEY", "SUMO_ACCESS_ID", "SUMO_ACCESS_KEY", "CURL_NETRC", "KUBECTL"},
+				"PATH="+dir+":"+scriptsDir+":"+os.Getenv("PATH"), "CLUSTER_ID="+tc.suppliedID,
+				"SEGMENT_WRITE_KEY=discovery-test-key", "SUMO_ACCESS_ID=discovery-sumo-id", "SUMO_ACCESS_KEY=discovery-sumo-key",
+				"SUMO_AUDIT_INDEX=example_audit_index", "SEGMENT_BATCH_API=https://example.invalid/v1/batch",
+				"TMPDIR="+authDir, "TEST_SUMO_BATCH="+batchFile, "TEST_SUMO_FETCH_CALLED="+fetchFile,
+				"TEST_SUMO_CLUSTER_CALLED="+clusterFile, "TEST_SUMO_PUBLIC_INFO="+tc.info, "TEST_SUMO_OPENSHIFT_ID="+tc.openShiftID,
+			)
+			stdout, stderr, exitCode := runMainJobWithEnv(t, linkSumoMainJob(t, dir), env)
+			require.Equal(t, tc.wantFailure, exitCode != 0, "stderr: %s", stderr)
+			require.NotContains(t, stdout+stderr, "discovery-test-key")
+			require.NotContains(t, stdout+stderr, "discovery-sumo-id")
+			require.NotContains(t, stdout+stderr, "discovery-sumo-key")
+			files, err := os.ReadDir(authDir)
+			require.NoError(t, err)
+			require.Empty(t, files)
+			if tc.suppliedID != "" {
+				require.NoFileExists(t, clusterFile, "an explicit identity should work without Kubernetes access")
+			}
+			if tc.wantFailure {
+				require.NoFileExists(t, fetchFile)
+				require.NoFileExists(t, batchFile)
+				return
+			}
+			require.FileExists(t, fetchFile)
+			body, err := os.ReadFile(batchFile)
+			require.NoError(t, err)
+			events := testfixture.CollectSegmentEventsFromBodies(t, []string{string(body)})
+			require.Len(t, events, 1)
+			require.Equal(t, testfixture.ComputeClusterIDHash(clusterID), events[0].Properties["clusterIdHash"])
+			require.NotContains(t, string(body), clusterID)
+		})
+	}
+}
+
 func TestSumoToSegmentTransform(t *testing.T) {
 	const record = `{"cluster_id":"cluster-123","window_start":"2026-11-25T10:00:00Z","window_end":"2026-11-25T14:00:00Z","count":7}`
 	const clusterID = "tekton-resolved-cluster-id"

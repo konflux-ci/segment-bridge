@@ -121,8 +121,8 @@ else
 fi
 `), 0o700))
 	extra["TEST_SUMO_DATE"] = realDate
-	// Route only the production API origin to the local TLS server. Keep the
-	// production script unchanged and reject any other origin before networking.
+	// Check the independently selected API base before routing to local TLS.
+	// Reject every other endpoint without making an external request.
 	realCurl, err := exec.LookPath("curl")
 	require.NoError(t, err)
 	curlPath := filepath.Join(sleepDir, "curl")
@@ -130,6 +130,15 @@ fi
 set -euo pipefail
 args=("$@")
 last=$((${#args[@]} - 1))
+if [[ -n "${TEST_SUMO_CURL_CALLS_FILE:-}" ]]; then
+  printf 'called\n' >> "$TEST_SUMO_CURL_CALLS_FILE"
+fi
+case "${args[$last]}" in
+  "$TEST_SUMO_EXPECTED_API_BASE/"*)
+    args[$last]="${TEST_SUMO_API_BASE}${args[$last]#"$TEST_SUMO_EXPECTED_API_BASE"}"
+    ;;
+  *) exit 2 ;;
+esac
 if [[ -n "${TEST_SUMO_CURL_EXIT_ALWAYS:-}" && "${args[$last]}" == *"${TEST_SUMO_CURL_FAIL_URL:-}"* ]]; then
   exit "$TEST_SUMO_CURL_EXIT_ALWAYS"
 fi
@@ -137,12 +146,6 @@ if [[ -n "${TEST_SUMO_CURL_EXIT_ONCE:-}" && ! -e "$TEST_SUMO_CURL_FAILURE_MARKER
   : > "$TEST_SUMO_CURL_FAILURE_MARKER"
   exit "$TEST_SUMO_CURL_EXIT_ONCE"
 fi
-case "${args[$last]}" in
-  https://api.sumologic.com/api/*)
-    args[$last]="${TEST_SUMO_API_BASE}${args[$last]#https://api.sumologic.com/api}"
-    ;;
-  *) exit 2 ;;
-esac
 exec "$TEST_SUMO_CURL" "${args[@]:0:$last}" --noproxy '*' "${args[$last]}"
 `), 0o700))
 	extra["TEST_SUMO_CURL"] = realCurl
@@ -189,6 +192,8 @@ exec "$TEST_SUMO_JQ" "$@"
 	for key, value := range map[string]string{
 		"CLUSTER_ID":                  localClusterID,
 		"SUMO_AUDIT_INDEX":            "rh_rhtap_production_audit",
+		"SUMO_API_BASE":               "",
+		"TEST_SUMO_EXPECTED_API_BASE": "https://api.sumologic.com/api",
 		"TEST_SUMO_NOW_EPOCH":         "1795615565", // 2026-11-25T14:06:05Z
 		"SUMO_ACCESS_ID":              "test-id",
 		"SUMO_ACCESS_KEY":             "apikey",

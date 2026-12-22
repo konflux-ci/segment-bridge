@@ -21,13 +21,19 @@ The container entrypoint (`scripts/tekton-main-job.sh`, installed to
 3. Map to Segment batch events via jq transforms.
 4. Upload in ~500 KB chunks with deduplication via `messageId`.
 
-Sumo collection runs as a separate CronJob through
-`scripts/sumo-main-job.sh` on each production and staging cluster. Its fetcher
-uses the local OpenShift `CLUSTER_ID` UUID and an explicit `SUMO_AUDIT_INDEX` to
-filter and validate audit rows, then hashes that same `CLUSTER_ID` for Segment
-identity fields, matching Tekton's use of `CLUSTER_ID`. The operator supplies
-`CLUSTER_ID` and `SUMO_AUDIT_INDEX`. The Sumo Pod does not need Kubernetes API
-access. Both entrypoints share the Segment upload setup.
+Sumo collection is optional and runs through `scripts/sumo-main-job.sh` and
+`config/sumo/`. Both entrypoints share cluster metadata discovery and Segment
+upload setup. Sumo validates its index, endpoint, and audit UUID at runtime;
+its fetcher filters and validates rows for that UUID, then hashes it for Segment.
+Tekton resolves explicit `CLUSTER_ID`, public-info `clusterId`, then kube-system
+UID; Sumo resolves explicit `CLUSTER_ID`, ClusterVersion, then public-info, and
+never falls back to the namespace UID. Their hashes match only when the raw IDs
+match. Sumo uses a dedicated ServiceAccount limited to ClusterVersion reads;
+an optional namespaced grant enables the public-info fallback. It imports only
+Segment keys from the shared Secret. Deployment repos supply image pins,
+enablement, scheduling and container overrides, and credentials through
+environment variables or Secrets. Keep environment-specific index names and
+secret-manager paths out of this repository's runtime and deployment examples.
 
 ## Build and test commands
 
@@ -155,8 +161,9 @@ Default branch is `main`; open PRs against `main`.
 | `SEGMENT_BATCH_API` | `https://api.segment.io/v1/batch` | `segment-uploader.sh`, both job entrypoints |
 | `CURL_NETRC` | *(unset; standalone uploader defaults to `$HOME/.netrc`)* | `segment-uploader.sh`, `segment-sink.sh` (both job entrypoints) |
 | `SEGMENT_WRITE_KEY` | *(none)* | both job entrypoints — generate `.netrc` |
-| `CLUSTER_ID` | `anonymous` for Tekton; required for Sumo | Tekton flow — cluster hashing; Sumo flow — local OpenShift `ClusterVersion.spec.clusterID` UUID for audit filtering and matching event hashes |
-| `SUMO_AUDIT_INDEX` | *(required)* | `sumo-main-job.sh` and Sumo fetcher — `rh_rhtap_stage_audit` for staging or `rh_rhtap_production_audit` for production |
+| `CLUSTER_ID` | discovered for both jobs | Shared metadata helper; explicit override supported. Sumo requires the OpenShift audit UUID. |
+| `SUMO_AUDIT_INDEX` | *(required)* | Your Sumo audit index, provided by the deployment |
+| `SUMO_API_BASE` | `https://api.sumologic.com/api` | Approved Sumo Logic regional HTTPS API endpoint with `/api` |
 | `KUBECTL` | auto-detect | All `fetch-*.sh` / `get-konflux-public-info.sh` |
 | `NAMESPACE_RECENT_HOURS` | `4` | `fetch-namespace-records.sh` |
 | `COMPONENT_RECENT_HOURS` | `4` | `fetch-component-records.sh` |

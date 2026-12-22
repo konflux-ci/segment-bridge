@@ -1,13 +1,12 @@
 #!/bin/bash
 # sumo-main-job.sh
 #   Fetch the local cluster's Sumo CLI login count, map to Segment, and upload.
-#   CLUSTER_ID and SUMO_AUDIT_INDEX must be supplied by the deployment.
+#   Resolve the OpenShift audit UUID; deployment supplies Sumo configuration.
 
 set -o pipefail -o errexit -o nounset
 set +a
 set +o xtrace +o verbose
 export -n SEGMENT_WRITE_KEY SUMO_ACCESS_ID SUMO_ACCESS_KEY
-: "${CLUSTER_ID:?CLUSTER_ID is required}"
 : "${SUMO_AUDIT_INDEX:?SUMO_AUDIT_INDEX is required}"
 if [[ -z "${SEGMENT_WRITE_KEY:-}" && -z "${CURL_NETRC:-}" ]]; then
   echo "SEGMENT_WRITE_KEY or CURL_NETRC is required for Sumo uploads" >&2
@@ -33,6 +32,17 @@ trap 'rm -rf -- "$sumo_auth_dir"; segment_sink_cleanup' EXIT
 source "$REALDIR/lib/sumo-http.sh"
 AUTH_CONFIG_FILE="$sumo_auth_dir/curl-auth.conf"
 configure_sumo_auth
+
+# Resolve public metadata after raw credentials have been cleared, preferring
+# the OpenShift audit UUID for Sumo records. Explicit CLUSTER_ID supports
+# running outside the target cluster.
+if [[ -z "${CLUSTER_ID:-}" ]]; then
+  # shellcheck source=SCRIPTDIR/lib/konflux-public-info.sh
+  source "$REALDIR/lib/konflux-public-info.sh"
+  load_konflux_public_info --prefer-clusterversion
+fi
+: "${CLUSTER_ID:?CLUSTER_ID could not be resolved; provide it or grant cluster metadata access}"
+export CLUSTER_ID
 
 records_file="$sumo_auth_dir/records.ndjson"
 events_file="$sumo_auth_dir/events.ndjson"

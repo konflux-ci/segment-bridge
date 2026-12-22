@@ -16,6 +16,7 @@
 #   SUMO_ACCESS_ID              Sumo access ID (required unless SUMO_AUTH_CONFIG_FILE is set)
 #   SUMO_ACCESS_KEY             Sumo access key (required unless SUMO_AUTH_CONFIG_FILE is set)
 #   SUMO_AUTH_CONFIG_FILE       Private curl auth file; the caller owns its cleanup
+#   SUMO_API_BASE               Approved regional API (default https://api.sumologic.com/api)
 #   SUMO_CA_CERT_PATH           Optional CA bundle for the Sumo HTTPS endpoint
 #   SUMO_SEARCH_TIMEOUT_SECONDS Overall search timeout in seconds (default 3600, max 86400)
 #   SUMO_RECORDS_PAGE_SIZE      Aggregate records per page (default 10000, max 10000)
@@ -41,12 +42,10 @@ source "$SELFDIR/lib/sumo-search.sh"
 source "$SELFDIR/lib/sumo-records.sh"
 readonly QUERY_FILE="$SELFDIR/sumo-cli-login-counts.query"
 
-# The public API endpoint is fixed configuration, separate from credentials.
-readonly SUMO_API_BASE="https://api.sumologic.com/api"
-
 SUMO_ACCESS_ID="${SUMO_ACCESS_ID:-}"
 SUMO_ACCESS_KEY="${SUMO_ACCESS_KEY:-}"
 SUMO_AUTH_CONFIG_FILE="${SUMO_AUTH_CONFIG_FILE:-}"
+SUMO_API_BASE="${SUMO_API_BASE:-https://api.sumologic.com/api}"
 SUMO_CA_CERT_PATH="${SUMO_CA_CERT_PATH:-}"
 SUMO_SEARCH_TIMEOUT_SECONDS="${SUMO_SEARCH_TIMEOUT_SECONDS:-3600}"
 SUMO_RECORDS_PAGE_SIZE="${SUMO_RECORDS_PAGE_SIZE:-10000}"
@@ -120,6 +119,13 @@ END=$(date -u -d "@$END_EPOCH" +'%Y-%m-%dT%H:%M:%SZ') || fail "could not format 
 [[ "$SUMO_AUDIT_INDEX" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$ ]] || fail "SUMO_AUDIT_INDEX must be an explicit audit index name (1-128 letters, digits, underscores, or hyphens)"
 
 # Check credentials, limits, and local tools before any network call.
+while [[ "$SUMO_API_BASE" == */ ]]; do
+  SUMO_API_BASE="${SUMO_API_BASE%/}"
+done
+# Credentials may only be sent to Sumo's documented API endpoints:
+# https://www.sumologic.com/help/docs/api/about-apis/getting-started/
+[[ "$SUMO_API_BASE" =~ ^https://api(\.(au|ca|ch|de|esc|eu|fed|jp|kr|us2))?\.sumologic\.com/api$ ]] || fail "SUMO_API_BASE must be an approved Sumo Logic regional HTTPS API endpoint"
+readonly SUMO_API_BASE
 valid_positive_integer "$SUMO_SEARCH_TIMEOUT_SECONDS" 86400 || fail "SUMO_SEARCH_TIMEOUT_SECONDS must be between 1 and 86400"
 valid_positive_integer "$SUMO_RECORDS_PAGE_SIZE" 10000 || fail "SUMO_RECORDS_PAGE_SIZE must be between 1 and 10000"
 if [[ -z "$SUMO_AUTH_CONFIG_FILE" ]]; then

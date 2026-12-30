@@ -239,6 +239,30 @@ exit 1
 	assert.Contains(t, string(stderr), "could not read konflux-public-info")
 }
 
+func TestPublicInfoUsesKubeSystemUIDOnOpenShiftByDefault(t *testing.T) {
+	stubDir := t.TempDir()
+	callsFile := filepath.Join(stubDir, "kubectl-calls")
+	testfixture.WriteKubectlOcStubs(t, stubDir, `#!/bin/bash
+printf '%s\n' "$*" >> "$TEST_PUBLIC_INFO_CALLS"
+case "$*" in
+  *"configmap"*) exit 1 ;;
+  *"clusterversion version"*) printf '%s' '11111111-1111-4111-8111-111111111111' ;;
+  *"namespace kube-system"*) printf '%s' 'unrelated-namespace-uid' ;;
+  *) exit 1 ;;
+esac
+`)
+	t.Setenv("CLUSTER_ID", "")
+	env := append(publicInfoStubEnv(t, stubDir), "TEST_PUBLIC_INFO_CALLS="+callsFile)
+	out, _, err := testfixture.RunRepoScriptWithStderr(scriptPath, nil, env, "env")
+	require.NoError(t, err)
+	actual, err := parseEnv(string(out))
+	require.NoError(t, err)
+	assert.Equal(t, "unrelated-namespace-uid", actual["CLUSTER_ID"])
+	calls, err := os.ReadFile(callsFile)
+	require.NoError(t, err)
+	assert.NotContains(t, string(calls), "clusterversion version")
+}
+
 func TestGetKonfluxPublicInfo(t *testing.T) {
 	testCases := []struct {
 		name                     string

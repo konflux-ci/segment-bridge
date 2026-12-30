@@ -1,6 +1,8 @@
 ---
-# Runtime contract for the separate, operator-managed Sumo job on each cluster.
-# Keep separate from config/base: the operator enables and configures this job.
+# Optional Sumo telemetry collector. Apply with config/sumo, or embed this
+# manifest together with rbac.yaml in an existing segment-bridge namespace.
+# public-info-rbac.yaml optionally grants ConfigMap fallback access.
+# Supply configuration through Secrets and container env overrides.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -16,7 +18,7 @@ spec:
       backoffLimit: 0
       template:
         spec:
-          automountServiceAccountToken: false
+          serviceAccountName: segment-bridge-sumo
           restartPolicy: Never
           securityContext:
             runAsNonRoot: true
@@ -24,32 +26,24 @@ spec:
               type: RuntimeDefault
           containers:
             - name: sumo
-              # The operator supplies its pinned, published Segment Bridge image.
               image: quay.io/konflux-ci/segment-bridge:latest
               command: ["/usr/local/bin/sumo-main-job.sh"]
+              envFrom:
+                - secretRef:
+                    name: segment-bridge-sumo-config
               env:
-                # Required: operator injects ClusterVersion.spec.clusterID for
-                # audit filtering and event hashing, matching Tekton's hash input.
-                - name: CLUSTER_ID
-                  value: ""
-                # Required: rh_rhtap_stage_audit or rh_rhtap_production_audit.
-                - name: SUMO_AUDIT_INDEX
-                  value: ""
                 - name: SEGMENT_WRITE_KEY
                   valueFrom:
                     secretKeyRef:
-                      name: segment-write-key
+                      name: segment-bridge-config
                       key: SEGMENT_WRITE_KEY
-                - name: SUMO_ACCESS_ID
+                      optional: true
+                - name: SEGMENT_BATCH_API
                   valueFrom:
                     secretKeyRef:
-                      name: segment-bridge-sumo-config
-                      key: SUMO_ACCESS_ID
-                - name: SUMO_ACCESS_KEY
-                  valueFrom:
-                    secretKeyRef:
-                      name: segment-bridge-sumo-config
-                      key: SUMO_ACCESS_KEY
+                      name: segment-bridge-config
+                      key: SEGMENT_BATCH_API
+                      optional: true
               resources:
                 requests:
                   cpu: 50m

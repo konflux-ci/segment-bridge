@@ -1,0 +1,31 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: segment-bridge-sumo
+  namespace: segment-bridge
+---
+# OpenShift discovery works without the Konflux operator or konflux-info namespace.
+# Optional ConfigMap fallback access is in public-info-rbac.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: segment-bridge-sumo
+rules:
+  - apiGroups: ["config.openshift.io"]
+    resources: ["clusterversions"]
+    resourceNames: ["version"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: segment-bridge-sumo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: segment-bridge-sumo
+subjects:
+  - kind: ServiceAccount
+    name: segment-bridge-sumo
+    namespace: segment-bridge

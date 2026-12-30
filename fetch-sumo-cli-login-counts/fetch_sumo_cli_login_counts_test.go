@@ -111,17 +111,79 @@ func TestFetcherIgnoresWindowBoundariesFromEnvironment(t *testing.T) {
 	require.Equal(t, windowEnd, body.To)
 }
 
-func TestFetcherUsesFixedAPIBaseDespiteEnvironmentOverride(t *testing.T) {
-	server, calls := newSumoJobServer(t, "", "", "", http.StatusOK)
+func TestFetcherUsesConfiguredAPIBaseForEntireSearchLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name, base, wantBase string
+	}{
+		{"default", "", "https://api.sumologic.com/api"},
+		{"regional", "https://api.eu.sumologic.com/api", "https://api.eu.sumologic.com/api"},
+		{"trailing slashes", "https://api.jp.sumologic.com/api///", "https://api.jp.sumologic.com/api"},
+		{"AU", "https://api.au.sumologic.com/api", "https://api.au.sumologic.com/api"},
+		{"CA", "https://api.ca.sumologic.com/api", "https://api.ca.sumologic.com/api"},
+		{"CH", "https://api.ch.sumologic.com/api", "https://api.ch.sumologic.com/api"},
+		{"DE", "https://api.de.sumologic.com/api", "https://api.de.sumologic.com/api"},
+		{"ESC", "https://api.esc.sumologic.com/api", "https://api.esc.sumologic.com/api"},
+		{"FED", "https://api.fed.sumologic.com/api", "https://api.fed.sumologic.com/api"},
+		{"KR", "https://api.kr.sumologic.com/api", "https://api.kr.sumologic.com/api"},
+		{"US2", "https://api.us2.sumologic.com/api", "https://api.us2.sumologic.com/api"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, calls := newSumoJobServer(t, "", `{"state":"DONE GATHERING RESULTS","recordCount":1}`,
+				`{"fields":[],"records":[{"map":{"cluster_id":"11111111-1111-4111-8111-111111111111","cli_token_issuances":"7"}}]}`, http.StatusOK)
+			stdout, stderr, err := runFetcher(t, server, map[string]string{
+				"SUMO_API_BASE": tc.base, "TEST_SUMO_EXPECTED_API_BASE": tc.wantBase,
+			})
+			require.NoError(t, err, "fetcher failed: %s", stderr)
+			require.Contains(t, string(stdout), `"count":7`)
+			require.Empty(t, stderr)
+			require.Len(t, calls.created, 1)
+			require.EqualValues(t, 1, calls.polls.Load())
+			require.EqualValues(t, 1, calls.records.Load())
+			require.EqualValues(t, 1, calls.deletes.Load())
+		})
+	}
+}
 
-	stdout, stderr, err := runFetcher(t, server, map[string]string{
-		"SUMO_API_BASE": "https://unexpected.invalid/api",
-	})
-	require.NoError(t, err, "fetcher failed: %s", stderr)
-	require.Empty(t, stdout)
-	require.Empty(t, stderr)
-	require.Len(t, calls.created, 1)
-	require.EqualValues(t, 1, calls.deletes.Load())
+func TestFetcherRejectsInvalidAPIBaseBeforeNetworkAccess(t *testing.T) {
+	for name, base := range map[string]string{
+		"HTTP":               "http://api.eu.sumologic.com/api",
+		"credentials":        "https://private-id:private-key@api.eu.sumologic.com/api",
+		"query":              "https://api.eu.sumologic.com/api?parameter=value",
+		"fragment":           "https://api.eu.sumologic.com/api#fragment",
+		"space":              "https://api.eu.sumologic.com/api path",
+		"leading whitespace": " https://api.eu.sumologic.com/api",
+		"tab":                "https://api.eu.sumologic.com/api\t",
+		"newline":            "https://api.eu.sumologic.com/api\n",
+		"missing host":       "https:///api",
+		"untrusted host":     "https://sumo.example.test/api",
+		"lookalike suffix":   "https://api.sumologic.com.example.test/api",
+		"lookalike prefix":   "https://evil-api.sumologic.com/api",
+		"unknown region":     "https://api.unknown.sumologic.com/api",
+		"non-API host":       "https://service.eu.sumologic.com/api",
+		"custom port":        "https://api.eu.sumologic.com:8443/api",
+		"custom path":        "https://api.eu.sumologic.com/custom/api",
+		"path traversal":     "https://api.eu.sumologic.com/api/../other",
+		"backslash":          `https://api.eu.sumologic.com\@example.test/api`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := newSumoTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				http.Error(w, "unexpected request", http.StatusInternalServerError)
+			}))
+			curlCalls := filepath.Join(t.TempDir(), "curl-calls")
+			stdout, stderr, err := runFetcher(t, server, map[string]string{
+				"SUMO_API_BASE": base, "TEST_SUMO_CURL_CALLS_FILE": curlCalls,
+			})
+			require.Error(t, err)
+			require.Empty(t, stdout)
+			require.Contains(t, string(stderr), "SUMO_API_BASE")
+			require.NotContains(t, string(stderr), "private-id")
+			require.NotContains(t, string(stderr), "private-key")
+			require.NoFileExists(t, curlCalls, "invalid endpoints must fail before invoking curl")
+			require.Zero(t, requests.Load())
+		})
+	}
 }
 
 func TestFetcherUsesCurrentFourHourWindow(t *testing.T) {
